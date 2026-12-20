@@ -36,7 +36,7 @@ const DRAWER_ITEMS: Array<{
 }> = [
   { id: 'home', label: 'Home', subtitle: 'Overview & startup introduction', Icon: Home },
   { id: 'dashboard', label: 'Fishermen Dashboard', subtitle: 'Quick launch, checklist & harbour', Icon: LayoutDashboard },
-  { id: 'weather', label: 'Marine Weather', subtitle: 'Feed not connected', Icon: CloudRain },
+  { id: 'weather', label: 'Marine Weather', subtitle: 'Open-Meteo marine feed', Icon: CloudRain },
   { id: 'maps', label: 'Ocean Maps', subtitle: 'Map service not connected', Icon: Map },
   { id: 'planning', label: 'Mission Planning', subtitle: 'Local trip notes active', Icon: Compass },
   { id: 'assistant', label: 'AI Assistant', subtitle: 'Not connected · Static guide', Icon: MessageSquare },

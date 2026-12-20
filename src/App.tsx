@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DashboardView } from './components/DashboardView';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
@@ -12,7 +12,14 @@ import {
   SafetyAdvisoriesView,
 } from './components/ServiceViews';
 import { INDIAN_HARBOURS } from './data/platformContent';
-import type { AppView, PlannedTrip, ThemeMode, UnitSystem } from './types/navigation';
+import { useMarineWeather } from './hooks/useMarineWeather';
+import type {
+  ActiveLocation,
+  AppView,
+  PlannedTrip,
+  ThemeMode,
+  UnitSystem,
+} from './types/navigation';
 
 const STORAGE_KEYS = {
   theme: 'orca-sagar-theme',
@@ -55,6 +62,11 @@ export default function App() {
     }
     return 'kochi';
   });
+  const [gpsLocation, setGpsLocation] = useState<{
+    latitude: number;
+    longitude: number;
+    accuracyMeters: number | null;
+  } | null>(null);
   const [unitSystem, setUnitSystem] = useState<UnitSystem>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.units);
@@ -70,6 +82,52 @@ export default function App() {
   const [trips, setTrips] = useState<PlannedTrip[]>(() =>
     readJson<PlannedTrip[]>(STORAGE_KEYS.trips, [])
   );
+
+  const activeLocation: ActiveLocation = useMemo(() => {
+    if (gpsLocation) {
+      return {
+        kind: 'gps',
+        label: 'Your GPS location',
+        subtitle:
+          gpsLocation.accuracyMeters !== null
+            ? `Browser geolocation · ±${Math.round(gpsLocation.accuracyMeters)} m`
+            : 'Browser geolocation',
+        latitude: gpsLocation.latitude,
+        longitude: gpsLocation.longitude,
+        accuracyMeters: gpsLocation.accuracyMeters,
+      };
+    }
+    const harbour =
+      INDIAN_HARBOURS.find((h) => h.id === selectedHarbourId) ?? INDIAN_HARBOURS[0];
+    return {
+      kind: 'harbour',
+      id: harbour.id,
+      label: harbour.name,
+      subtitle: `${harbour.state} · ${harbour.basin}`,
+      latitude: harbour.latitude,
+      longitude: harbour.longitude,
+    };
+  }, [gpsLocation, selectedHarbourId]);
+
+  const handleGpsResolved = useCallback(
+    (coords: { latitude: number; longitude: number; accuracyMeters: number | null }) => {
+      setGpsLocation(coords);
+    },
+    []
+  );
+
+  const weather = useMarineWeather(activeLocation, handleGpsResolved);
+
+  const handleSelectHarbour = (id: string) => {
+    setSelectedHarbourId(id);
+    setGpsLocation(null);
+    weather.clearGpsError();
+  };
+
+  const handleUseHarbour = () => {
+    setGpsLocation(null);
+    weather.clearGpsError();
+  };
 
   useEffect(() => {
     const root = document.documentElement;
@@ -167,7 +225,17 @@ export default function App() {
             theme={theme}
             onToggleTheme={handleToggleTheme}
             selectedHarbourId={selectedHarbourId}
-            onSelectHarbour={setSelectedHarbourId}
+            onSelectHarbour={handleSelectHarbour}
+            activeLocation={activeLocation}
+            onUseGps={() => void weather.activateGps()}
+            onUseHarbour={handleUseHarbour}
+            weatherData={weather.data}
+            weatherLoading={weather.loading}
+            weatherError={weather.error}
+            weatherCooldown={weather.cooldownSeconds}
+            gpsLoading={weather.gpsLoading}
+            gpsError={weather.gpsError}
+            onRefreshWeather={weather.refresh}
             unitSystem={unitSystem}
             onChangeUnitSystem={setUnitSystem}
             checkedItems={checkedItems}
@@ -181,7 +249,17 @@ export default function App() {
           <MarineWeatherView
             onNavigate={handleNavigate}
             selectedHarbourId={selectedHarbourId}
-            onSelectHarbour={setSelectedHarbourId}
+            onSelectHarbour={handleSelectHarbour}
+            activeLocation={activeLocation}
+            onUseGps={() => void weather.activateGps()}
+            onUseHarbour={handleUseHarbour}
+            weatherData={weather.data}
+            weatherLoading={weather.loading}
+            weatherError={weather.error}
+            weatherCooldown={weather.cooldownSeconds}
+            gpsLoading={weather.gpsLoading}
+            gpsError={weather.gpsError}
+            onRefreshWeather={weather.refresh}
             unitSystem={unitSystem}
             onChangeUnitSystem={setUnitSystem}
           />

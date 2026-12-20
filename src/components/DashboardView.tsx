@@ -10,9 +10,16 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { INDIAN_HARBOURS, SAFETY_CHECKLIST_ITEMS } from '../data/platformContent';
-import type { AppView, ThemeMode, UnitSystem } from '../types/navigation';
+import type {
+  ActiveLocation,
+  AppView,
+  MarineWeatherData,
+  ThemeMode,
+  UnitSystem,
+} from '../types/navigation';
 import { ConnectionNotice } from './ConnectionNotice';
 import { ThemeToggle } from './ThemeToggle';
+import { WeatherDataPanel } from './WeatherDataPanel';
 
 interface DashboardViewProps {
   onNavigate: (view: AppView) => void;
@@ -20,6 +27,16 @@ interface DashboardViewProps {
   onToggleTheme: () => void;
   selectedHarbourId: string;
   onSelectHarbour: (id: string) => void;
+  activeLocation: ActiveLocation;
+  onUseGps: () => void;
+  onUseHarbour: () => void;
+  weatherData: MarineWeatherData | null;
+  weatherLoading: boolean;
+  weatherError: string | null;
+  weatherCooldown: number;
+  gpsLoading: boolean;
+  gpsError: string | null;
+  onRefreshWeather: () => void;
   unitSystem: UnitSystem;
   onChangeUnitSystem: (units: UnitSystem) => void;
   checkedItems: Record<string, boolean>;
@@ -34,7 +51,7 @@ const QUICK_MODULES: Array<{
   status: string;
   Icon: typeof CloudRain;
 }> = [
-  { id: 'weather', title: 'Marine Weather', status: 'Not connected', Icon: CloudRain },
+  { id: 'weather', title: 'Marine Weather', status: 'Live Open-Meteo feed', Icon: CloudRain },
   { id: 'maps', title: 'Ocean Maps', status: 'Not connected', Icon: Map },
   { id: 'planning', title: 'Mission Planning', status: 'Local log active', Icon: Compass },
   { id: 'assistant', title: 'AI Assistant', status: 'Not connected', Icon: MessageSquare },
@@ -47,6 +64,16 @@ export function DashboardView({
   onToggleTheme,
   selectedHarbourId,
   onSelectHarbour,
+  activeLocation,
+  onUseGps,
+  onUseHarbour,
+  weatherData,
+  weatherLoading,
+  weatherError,
+  weatherCooldown,
+  gpsLoading,
+  gpsError,
+  onRefreshWeather,
   unitSystem,
   onChangeUnitSystem,
   checkedItems,
@@ -54,17 +81,8 @@ export function DashboardView({
   onResetChecklist,
   tripCount,
 }: DashboardViewProps) {
-  const selectedHarbour =
-    INDIAN_HARBOURS.find((h) => h.id === selectedHarbourId) ?? INDIAN_HARBOURS[0];
   const completedCount = SAFETY_CHECKLIST_ITEMS.filter((item) => checkedItems[item.id]).length;
   const totalCount = SAFETY_CHECKLIST_ITEMS.length;
-
-  const placeholderMetrics = [
-    { label: 'Surface Wind', unit: unitSystem === 'nautical' ? 'kn' : 'km/h' },
-    { label: 'Wave Height', unit: 'm' },
-    { label: 'Sea Surface Temp', unit: '°C' },
-    { label: 'Visibility', unit: unitSystem === 'nautical' ? 'nm' : 'km' },
-  ];
 
   return (
     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
@@ -78,7 +96,7 @@ export function DashboardView({
             Daily voyage workspace
           </h1>
           <p className="mt-2 text-sm sm:text-base text-[#425B70] dark:text-[#96B0C6]">
-            {selectedHarbour.name} · {selectedHarbour.state} · {selectedHarbour.basin}
+            {activeLocation.label} · {activeLocation.subtitle}
           </p>
         </div>
 
@@ -109,8 +127,8 @@ export function DashboardView({
       {/* Honest Data Connection Notice */}
       <div className="mt-8">
         <ConnectionNotice
-          title="Live marine data services are not connected"
-          description="This dashboard foundation does not display fake weather, wave heights, or catch predictions. Placeholder slots remain blank until verified ocean and meteorological feeds are integrated."
+          title="Other marine modules remain unconnected"
+          description="Marine Weather is now connected to Open-Meteo (non-commercial tier). Ocean Maps, automated routing, live cyclone warnings, and the AI Assistant are not connected yet."
         />
       </div>
 
@@ -125,7 +143,7 @@ export function DashboardView({
             Reference fishing harbour
           </label>
           <p className="mt-1 text-xs text-[#526A7E] dark:text-[#8CA8C0]">
-            Saved locally as your default harbour preference. No live harbour feed connected.
+            Linked to verified harbour coordinates for Open-Meteo weather and marine forecast lookup.
           </p>
           <select
             id="harbour-select"
@@ -210,38 +228,38 @@ export function DashboardView({
         </div>
       </section>
 
-      {/* Unconnected Live Conditions Slots */}
+      {/* Live Marine Conditions */}
       <section className="mt-10" aria-labelledby="conditions-slots-heading">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
           <h2
             id="conditions-slots-heading"
             className="font-display text-xl font-bold text-[#0B1F33] dark:text-[#ECF3F8]"
           >
-            Marine conditions slots
+            Marine conditions
           </h2>
-          <span className="text-xs font-medium text-[#B45309] dark:text-[#FBBF24]">
-            Service not connected · Awaiting live feed
-          </span>
+          <button
+            type="button"
+            onClick={() => onNavigate('weather')}
+            className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0A5E7A] dark:text-[#38BDF8] hover:underline cursor-pointer self-start sm:self-auto"
+          >
+            View hourly forecast
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {placeholderMetrics.map((metric) => (
-            <div
-              key={metric.label}
-              className="rounded-2xl border border-dashed border-[#B8C9D7] dark:border-[#24445E] bg-[#F8FAFC] dark:bg-[#081927] p-5"
-            >
-              <p className="text-xs font-medium text-[#526A7E] dark:text-[#8CA8C0]">
-                {metric.label}
-              </p>
-              <p className="mt-3 font-mono text-2xl sm:text-3xl font-medium text-[#6B8499] dark:text-[#5F7F99] tabular-nums">
-                — <span className="text-sm font-normal">{metric.unit}</span>
-              </p>
-              <p className="mt-2 text-xs text-[#526A7E] dark:text-[#7E9AB3]">
-                Not connected
-              </p>
-            </div>
-          ))}
-        </div>
+        <WeatherDataPanel
+          location={activeLocation}
+          data={weatherData}
+          loading={weatherLoading}
+          error={weatherError}
+          cooldownSeconds={weatherCooldown}
+          unitSystem={unitSystem}
+          onRefresh={onRefreshWeather}
+          gpsLoading={gpsLoading}
+          gpsError={gpsError}
+          onUseGps={onUseGps}
+          onUseHarbour={onUseHarbour}
+        />
       </section>
 
       {/* Functional Local Tool: Pre-Departure Checklist */}

@@ -18,11 +18,24 @@ import {
   OCEAN_MAPS_IMAGE,
   SAFETY_CHECKLIST_ITEMS,
   STATIC_REFERENCE_TOPICS,
-  WEATHER_DATA_SLOTS,
 } from '../data/platformContent';
-import type { AppView, PlannedTrip, UnitSystem } from '../types/navigation';
+import {
+  degreesToCompass,
+  describeWeatherCode,
+  formatHourLabel,
+  formatWindValue,
+  getWindUnitLabel,
+} from '../services/marineWeatherService';
+import type {
+  ActiveLocation,
+  AppView,
+  MarineWeatherData,
+  PlannedTrip,
+  UnitSystem,
+} from '../types/navigation';
 import { ConnectionNotice } from './ConnectionNotice';
 import { ResilientImage } from './ResilientImage';
+import { WeatherDataPanel } from './WeatherDataPanel';
 
 interface BackBarProps {
   onNavigate: (view: AppView) => void;
@@ -47,6 +60,16 @@ interface MarineWeatherViewProps {
   onNavigate: (view: AppView) => void;
   selectedHarbourId: string;
   onSelectHarbour: (id: string) => void;
+  activeLocation: ActiveLocation;
+  onUseGps: () => void;
+  onUseHarbour: () => void;
+  weatherData: MarineWeatherData | null;
+  weatherLoading: boolean;
+  weatherError: string | null;
+  weatherCooldown: number;
+  gpsLoading: boolean;
+  gpsError: string | null;
+  onRefreshWeather: () => void;
   unitSystem: UnitSystem;
   onChangeUnitSystem: (u: UnitSystem) => void;
 }
@@ -55,10 +78,20 @@ export function MarineWeatherView({
   onNavigate,
   selectedHarbourId,
   onSelectHarbour,
+  activeLocation,
+  onUseGps,
+  onUseHarbour,
+  weatherData,
+  weatherLoading,
+  weatherError,
+  weatherCooldown,
+  gpsLoading,
+  gpsError,
+  onRefreshWeather,
   unitSystem,
   onChangeUnitSystem,
 }: MarineWeatherViewProps) {
-  const harbour = INDIAN_HARBOURS.find((h) => h.id === selectedHarbourId) ?? INDIAN_HARBOURS[0];
+  const windUnit = getWindUnitLabel(unitSystem);
 
   return (
     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
@@ -73,7 +106,7 @@ export function MarineWeatherView({
             Coastal forecast workspace
           </h1>
           <p className="mt-2 text-sm sm:text-base text-[#425B70] dark:text-[#96B0C6]">
-            {harbour.name} · {harbour.state} · {harbour.basin}
+            {activeLocation.label} · {activeLocation.subtitle}
           </p>
         </div>
 
@@ -86,7 +119,7 @@ export function MarineWeatherView({
           >
             {INDIAN_HARBOURS.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.name}
+                {item.name} ({item.state})
               </option>
             ))}
           </select>
@@ -114,34 +147,96 @@ export function MarineWeatherView({
       </div>
 
       <div className="mt-8">
-        <ConnectionNotice
-          title="Marine weather feed not connected"
-          description="No live meteorological or oceanographic API is connected in this foundation release. Values below show placeholder units only—please check official marine bulletins and harbour warning signals before departure."
+        <WeatherDataPanel
+          location={activeLocation}
+          data={weatherData}
+          loading={weatherLoading}
+          error={weatherError}
+          cooldownSeconds={weatherCooldown}
+          unitSystem={unitSystem}
+          onRefresh={onRefreshWeather}
+          gpsLoading={gpsLoading}
+          gpsError={gpsError}
+          onUseGps={onUseGps}
+          onUseHarbour={onUseHarbour}
         />
       </div>
 
-      <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {WEATHER_DATA_SLOTS.map((slot) => {
-          const unit = unitSystem === 'nautical' ? slot.unitNautical : slot.unitMetric;
-          return (
-            <div
-              key={slot.id}
-              className="rounded-2xl border border-dashed border-[#B8C9D7] dark:border-[#24445E] bg-white dark:bg-[#0B1E2E] p-6"
-            >
-              <p className="text-sm font-bold text-[#0B1F33] dark:text-[#ECF3F8]">{slot.label}</p>
-              <p className="mt-3 font-mono text-3xl font-medium text-[#6B8499] dark:text-[#63849F] tabular-nums">
-                — <span className="text-sm font-normal">{unit}</span>
-              </p>
-              <p className="mt-2 text-xs text-[#526A7E] dark:text-[#8CA8C0] leading-relaxed">
-                {slot.detail}
-              </p>
-              <p className="mt-3 pt-3 border-t border-[#E6EDF3] dark:border-[#162F44] text-xs font-medium text-[#B45309] dark:text-[#FBBF24]">
-                Awaiting feed connection
-              </p>
-            </div>
-          );
-        })}
-      </div>
+      {/* Upcoming Hourly Forecast Table */}
+      <section className="mt-10 rounded-2xl border border-[#D8E2EA] dark:border-[#1A3449] bg-white dark:bg-[#0B1E2E] overflow-hidden">
+        <div className="px-6 py-5 border-b border-[#E3EAF0] dark:border-[#162F44] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h2 className="font-display text-xl font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+              Next 12 hours forecast
+            </h2>
+            <p className="mt-0.5 text-xs sm:text-sm text-[#526A7E] dark:text-[#8CA8C0]">
+              Hourly model output in local time ({weatherData?.timezoneAbbreviation || weatherData?.timezone || 'local'}) · Missing fields appear as —
+            </p>
+          </div>
+        </div>
+
+        {weatherLoading && !weatherData ? (
+          <div className="p-6 text-sm text-[#526A7E] dark:text-[#8CA8C0]">
+            Loading hourly forecast…
+          </div>
+        ) : !weatherData || weatherData.hourly.length === 0 ? (
+          <div className="p-6 text-sm text-[#526A7E] dark:text-[#8CA8C0]">
+            No hourly forecast entries available right now.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left text-sm">
+              <thead className="border-b border-[#E3EAF0] dark:border-[#162F44] bg-[#F8FAFC] dark:bg-[#081927] text-xs font-semibold text-[#425B70] dark:text-[#96B0C6]">
+                <tr>
+                  <th className="px-5 py-3.5">Time</th>
+                  <th className="px-4 py-3.5">Condition</th>
+                  <th className="px-4 py-3.5 text-right">Wind ({windUnit})</th>
+                  <th className="px-4 py-3.5 text-right">Dir</th>
+                  <th className="px-4 py-3.5 text-right">Wave (m)</th>
+                  <th className="px-4 py-3.5 text-right">Period (s)</th>
+                  <th className="px-4 py-3.5 text-right">SST (°C)</th>
+                  <th className="px-5 py-3.5 text-right">Air (°C)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E9EFF4] dark:divide-[#162F44]">
+                {weatherData.hourly.map((point) => (
+                  <tr
+                    key={point.time}
+                    className="hover:bg-[#F4F8FB] dark:hover:bg-[#0F263A] transition-colors"
+                  >
+                    <td className="px-5 py-3.5 font-mono text-xs sm:text-sm whitespace-nowrap tabular-nums text-[#0B1F33] dark:text-[#ECF3F8]">
+                      {formatHourLabel(point.time)}
+                    </td>
+                    <td className="px-4 py-3.5 text-[#3A5166] dark:text-[#B5CBDD] whitespace-nowrap">
+                      {describeWeatherCode(point.weatherCode)}
+                    </td>
+                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#0B1F33] dark:text-[#ECF3F8]">
+                      {formatWindValue(point.windSpeedKn, unitSystem)}
+                    </td>
+                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#3A5166] dark:text-[#A9C0D4]">
+                      {point.windDirectionDeg !== null
+                        ? `${degreesToCompass(point.windDirectionDeg)} ${Math.round(point.windDirectionDeg)}°`
+                        : '—'}
+                    </td>
+                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#0B1F33] dark:text-[#ECF3F8]">
+                      {point.waveHeightM !== null ? point.waveHeightM.toFixed(2) : '—'}
+                    </td>
+                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#3A5166] dark:text-[#A9C0D4]">
+                      {point.wavePeriodS !== null ? point.wavePeriodS.toFixed(1) : '—'}
+                    </td>
+                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#0B1F33] dark:text-[#ECF3F8]">
+                      {point.seaSurfaceTempC !== null ? point.seaSurfaceTempC.toFixed(1) : '—'}
+                    </td>
+                    <td className="px-5 py-3.5 text-right font-mono tabular-nums text-[#3A5166] dark:text-[#A9C0D4]">
+                      {point.airTemperatureC !== null ? point.airTemperatureC.toFixed(1) : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }
