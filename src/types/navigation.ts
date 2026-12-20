@@ -3,6 +3,7 @@ export type AppView =
   | 'dashboard'
   | 'weather'
   | 'maps'
+  | 'ocean'
   | 'pfz'
   | 'planning'
   | 'assistant'

@@ -4,6 +4,7 @@ import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { HomeView } from './components/HomeView';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { OceanIntelligenceView } from './components/OceanIntelligenceView';
 import { OceanMapsView } from './components/OceanMapsView';
 import { PfzView } from './components/PfzView';
 import {
@@ -14,6 +15,7 @@ import {
 } from './components/ServiceViews';
 import { INDIAN_HARBOURS } from './data/platformContent';
 import { useMarineWeather } from './hooks/useMarineWeather';
+import { useOceanIntelligence } from './hooks/useOceanIntelligence';
 import type {
   ActiveLocation,
   AppView,
@@ -132,6 +134,7 @@ export default function App() {
   );
 
   const weather = useMarineWeather(activeLocation, handleGpsResolved);
+  const ocean = useOceanIntelligence(activeLocation);
 
   const handleSelectHarbour = (id: string) => {
     setSelectedHarbourId(id);
@@ -303,6 +306,27 @@ export default function App() {
             gpsLoading={weather.gpsLoading}
             gpsError={weather.gpsError}
             onRefreshWeather={weather.refresh}
+            unitSystem={unitSystem}
+            oceanSnapshot={ocean.snapshot}
+            oceanLoading={ocean.loading}
+          />
+        )}
+
+        {currentView === 'ocean' && (
+          <OceanIntelligenceView
+            onNavigate={handleNavigate}
+            selectedHarbourId={selectedHarbourId}
+            onSelectHarbour={handleSelectHarbour}
+            activeLocation={activeLocation}
+            onUseGps={() => void weather.activateGps()}
+            onUseHarbour={handleUseHarbour}
+            gpsLoading={weather.gpsLoading}
+            gpsError={weather.gpsError}
+            snapshot={ocean.snapshot}
+            loading={ocean.loading}
+            error={ocean.error}
+            cooldownSeconds={ocean.cooldownSeconds}
+            onRefresh={ocean.refresh}
             unitSystem={unitSystem}
           />
         )}

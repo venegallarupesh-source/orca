@@ -9,6 +9,7 @@ import {
   MessageSquare,
   ShieldAlert,
   Home,
+  Waves,
   X,
 } from 'lucide-react';
 import type { AppView, ThemeMode } from '../types/navigation';
@@ -39,6 +40,7 @@ const DRAWER_ITEMS: Array<{
   { id: 'dashboard', label: 'Fishermen Dashboard', subtitle: 'Quick launch, checklist & harbour', Icon: LayoutDashboard },
   { id: 'weather', label: 'Marine Weather', subtitle: 'Open-Meteo marine feed', Icon: CloudRain },
   { id: 'maps', label: 'Ocean Maps', subtitle: 'Interactive OSM map (prototype)', Icon: Map },
+  { id: 'ocean', label: 'Ocean Intelligence', subtitle: 'SST, currents, SSH & audit', Icon: Waves },
   { id: 'pfz', label: 'Fishing Zones (PFZ)', subtitle: 'Official INCOIS portal access', Icon: Fish },
   { id: 'planning', label: 'Mission Planning', subtitle: 'Local trip notes active', Icon: Compass },
   { id: 'assistant', label: 'AI Assistant', subtitle: 'Not connected · Static guide', Icon: MessageSquare },

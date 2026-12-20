@@ -9,6 +9,7 @@ import {
   MessageSquare,
   RotateCcw,
   ShieldAlert,
+  Waves,
 } from 'lucide-react';
 import { INDIAN_HARBOURS, SAFETY_CHECKLIST_ITEMS } from '../data/platformContent';
 import type {
@@ -54,6 +55,7 @@ const QUICK_MODULES: Array<{
 }> = [
   { id: 'weather', title: 'Marine Weather', status: 'Live Open-Meteo feed', Icon: CloudRain },
   { id: 'maps', title: 'Ocean Maps', status: 'Interactive OSM map', Icon: Map },
+  { id: 'ocean', title: 'Ocean Intelligence', status: 'SST, currents & MSL', Icon: Waves },
   { id: 'pfz', title: 'Fishing Zones (PFZ)', status: 'Official INCOIS links', Icon: Fish },
   { id: 'planning', title: 'Mission Planning', status: 'Local log active', Icon: Compass },
   { id: 'assistant', title: 'AI Assistant', status: 'Not connected', Icon: MessageSquare },

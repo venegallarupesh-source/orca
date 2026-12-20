@@ -29,6 +29,7 @@ import type {
   MarineWeatherData,
   UnitSystem,
 } from '../types/navigation';
+import type { OceanIntelligenceSnapshot } from '../types/oceanIntelligence';
 
 const INDIA_COAST_BOUNDS: L.LatLngBoundsExpression = [
   [6.2, 66.5],
@@ -50,6 +51,8 @@ interface OceanMapsViewProps {
   gpsError: string | null;
   onRefreshWeather: () => void;
   unitSystem: UnitSystem;
+  oceanSnapshot?: OceanIntelligenceSnapshot | null;
+  oceanLoading?: boolean;
 }
 
 function createHarbourIcon(isSelected: boolean): L.DivIcon {
@@ -213,6 +216,8 @@ export function OceanMapsView({
   gpsError,
   onRefreshWeather,
   unitSystem,
+  oceanSnapshot = null,
+  oceanLoading = false,
 }: OceanMapsViewProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -656,6 +661,64 @@ export function OceanMapsView({
               className="mt-3.5 inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#CBD8E3] dark:border-[#24445E] hover:bg-[#EDF3F7] dark:hover:bg-[#122C42] px-4 text-xs font-bold text-[#0B1F33] dark:text-[#ECF3F8] cursor-pointer"
             >
               Open INCOIS PFZ advisories
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          {/* Ocean Intelligence Summary (Currents & Sea Level MSL) */}
+          <div className="rounded-2xl border border-[#D8E2EA] dark:border-[#1A3449] bg-white dark:bg-[#0B1E2E] p-5">
+            <p className="text-sm font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+              Ocean intelligence (~8 km model)
+            </p>
+            {oceanLoading && !oceanSnapshot ? (
+              <p className="mt-2 text-xs text-[#526A7E] dark:text-[#8CA8C0]">
+                Loading ocean currents &amp; sea level height…
+              </p>
+            ) : oceanSnapshot ? (
+              <dl className="mt-3 space-y-2 text-xs">
+                {oceanSnapshot.datasets
+                  .filter(
+                    (d) =>
+                      d.variable === 'ocean_surface_currents' ||
+                      d.variable === 'sea_surface_height'
+                  )
+                  .map((d) => {
+                    const isCurr = d.variable === 'ocean_surface_currents';
+                    const val =
+                      d.currentValue !== null
+                        ? isCurr
+                          ? `${(unitSystem === 'nautical'
+                              ? d.currentValue / 1.852
+                              : d.currentValue
+                            ).toFixed(2)} ${unitSystem === 'nautical' ? 'kn' : 'km/h'}`
+                          : `${d.currentValue.toFixed(2)} ${d.unit}`
+                        : '—';
+                    return (
+                      <div key={d.variable} className="flex justify-between gap-2">
+                        <dt className="text-[#526A7E] dark:text-[#8CA8C0]">
+                          {isCurr ? 'Currents' : 'Sea level (MSL)'}
+                        </dt>
+                        <dd className="font-mono font-semibold text-[#0B1F33] dark:text-[#ECF3F8] tabular-nums">
+                          {val}
+                          {isCurr && d.secondaryValue !== undefined && d.secondaryValue !== null
+                            ? ` → ${degreesToCompass(d.secondaryValue)}`
+                            : ''}
+                        </dd>
+                      </div>
+                    );
+                  })}
+              </dl>
+            ) : (
+              <p className="mt-2 text-xs text-[#526A7E] dark:text-[#8CA8C0]">
+                No ocean model snapshot loaded.
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('ocean')}
+              className="mt-3.5 inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#CBD8E3] dark:border-[#24445E] hover:bg-[#EDF3F7] dark:hover:bg-[#122C42] px-4 text-xs font-bold text-[#0B1F33] dark:text-[#ECF3F8] cursor-pointer"
+            >
+              Open Ocean Intelligence
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>

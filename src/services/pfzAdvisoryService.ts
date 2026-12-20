@@ -79,25 +79,28 @@ export const VERIFIED_PFZ_ZONES: PfzZoneCoordinate[] = [];
 
 /**
  * Classifies an advisory record based on verified validity timestamps.
- * Never marks an advisory as `current` without genuine validFrom/validUntil bounds.
+ * Both `validFromIso` and `validUntilIso` must be present, valid timestamps,
+ * and properly ordered (`validFrom <= validUntil`) before an advisory can be
+ * classified as `current` or `expired`.
  */
 export function classifyAdvisoryStatus(
   validFromIso: string | null,
   validUntilIso: string | null,
   nowMs: number = Date.now()
 ): PfzAdvisoryStatus {
-  if (!validUntilIso) {
+  if (!validFromIso || !validUntilIso) {
     return 'unavailable';
   }
+  const fromMs = Date.parse(validFromIso);
   const untilMs = Date.parse(validUntilIso);
-  if (Number.isNaN(untilMs)) {
+  if (Number.isNaN(fromMs) || Number.isNaN(untilMs)) {
     return 'unavailable';
   }
-  if (validFromIso) {
-    const fromMs = Date.parse(validFromIso);
-    if (!Number.isNaN(fromMs) && nowMs < fromMs) {
-      return 'unavailable';
-    }
+  if (fromMs > untilMs) {
+    return 'unavailable';
+  }
+  if (nowMs < fromMs) {
+    return 'unavailable';
   }
   return nowMs <= untilMs ? 'current' : 'expired';
 }
