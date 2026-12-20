@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
 import type {
+  AgentCollaborationSummary,
+  AgentExecutionResult,
+  AgentId,
+  VisualizationSpec,
+} from '../types/agents';
+import type {
   AssistantActiveContext,
   AssistantDetailLevel,
   AssistantHistoryTurn,
@@ -8,11 +14,14 @@ import type {
   ExecutedTaskRecord,
   ExecutionRunStatus,
   ExecutionSummary,
+  PlannerAllowedTool,
   PlannerIntentAnalysis,
   PlannerLimitsInfo,
   PlannerTaskInputs,
   PlannerTaskStep,
 } from '../types/assistant';
+import { AGENT_REGISTRY, getAgentIdForTool } from './agentRegistry';
+import { EvidenceWorkspace } from './evidenceWorkspace';
 import { executeMarineTool, type ExecutedToolResult } from './marineTools';
 import {
   ALLOWED_PLANNER_TOOLS,
@@ -49,13 +58,7 @@ export interface RunAutonomousPlannerParams {
   limits?: Partial<PlannerLimitsInfo>;
   llmInvoke: LlmInvoker;
   toolExecute?: ToolExecutor;
-}
-
-interface InternalTaskExecution {
-  record: ExecutedTaskRecord;
-  rawOutput: Record<string, unknown> | null;
-  sources: string[];
-  trace: AssistantToolTrace | null;
+  workspace?: EvidenceWorkspace;
 }
 
 function createAbortError(message = 'Request cancelled.'): DOMException {
@@ -68,7 +71,7 @@ function isTransientToolError(msg: string): boolean {
 
 async function runToolWithTimeout(
   toolExecute: ToolExecutor,
-  name: string,
+  name: PlannerAllowedTool,
   args: Record<string, unknown>,
   timeoutMs: number,
   parentSignal?: AbortSignal
@@ -104,28 +107,9 @@ async function runToolWithTimeout(
   }
 }
 
-function extractCoordinatesFromOutput(
-  output: Record<string, unknown> | null
-): { latitude: number; longitude: number } | null {
-  if (!output) return null;
-  const req = output.requestedCoordinates as Record<string, unknown> | undefined;
-  if (req && typeof req.latitude === 'number' && typeof req.longitude === 'number') {
-    return { latitude: req.latitude, longitude: req.longitude };
-  }
-  const loc = output.location as Record<string, unknown> | undefined;
-  if (loc && typeof loc.latitude === 'number' && typeof loc.longitude === 'number') {
-    return { latitude: loc.latitude, longitude: loc.longitude };
-  }
-  return null;
-}
-
-/**
- * Resolves task arguments using any completed `list_indian_harbours` dependency output
- * when a dependent task specifies a fuzzy `harbourQuery` instead of an exact `harbourId`.
- */
-function resolveTaskInputsFromDependencies(
+function resolveTaskInputsFromWorkspace(
   task: PlannerTaskStep,
-  completedMap: Map<string, InternalTaskExecution>
+  workspace: EvidenceWorkspace
 ): PlannerTaskInputs {
   const inputs: PlannerTaskInputs = { ...task.inputs };
   if (
@@ -137,14 +121,11 @@ function resolveTaskInputsFromDependencies(
   }
 
   const query = (inputs.harbourQuery || '').toLowerCase().trim();
+  const registryRecords = workspace.getByVariableGroup('harbour_registry');
 
-  for (const depId of task.dependsOn) {
-    const depExec = completedMap.get(depId);
-    if (!depExec || depExec.record.tool !== 'list_indian_harbours' || !depExec.rawOutput) {
-      continue;
-    }
-    const harbours = Array.isArray(depExec.rawOutput.harbours)
-      ? (depExec.rawOutput.harbours as Array<Record<string, unknown>>)
+  for (const rec of registryRecords) {
+    const harbours = Array.isArray(rec.rawOutput?.harbours)
+      ? (rec.rawOutput.harbours as Array<Record<string, unknown>>)
       : [];
     if (harbours.length === 0) continue;
 
@@ -154,12 +135,7 @@ function resolveTaskInputsFromDependencies(
         const id = typeof h.id === 'string' ? h.id.toLowerCase() : '';
         const name = typeof h.name === 'string' ? h.name.toLowerCase() : '';
         const state = typeof h.state === 'string' ? h.state.toLowerCase() : '';
-        return (
-          id === query ||
-          name.includes(query) ||
-          state.includes(query) ||
-          query.includes(id)
-        );
+        return id === query || name.includes(query) || state.includes(query) || query.includes(id);
       });
     }
     if (!match && harbours.length === 1) {
@@ -179,33 +155,27 @@ function resolveTaskInputsFromDependencies(
   return inputs;
 }
 
-function toToolArgs(inputs: PlannerTaskInputs): Record<string, unknown> {
-  const args: Record<string, unknown> = {};
-  if (inputs.harbourId) args.harbourId = inputs.harbourId;
-  if (inputs.latitude !== undefined && inputs.longitude !== undefined) {
-    args.latitude = inputs.latitude;
-    args.longitude = inputs.longitude;
-  }
-  if (inputs.state) args.state = inputs.state;
-  if (inputs.priorityRegionOnly !== undefined) args.priorityRegionOnly = inputs.priorityRegionOnly;
-  return args;
+function agentStatusToTaskStatus(status: AgentExecutionResult['status']): ExecutedTaskRecord['status'] {
+  if (status === 'insufficient_evidence') return 'unavailable';
+  return status;
 }
 
-function mapToolOutputStatus(
-  output: Record<string, unknown>,
-  traceStatus: AssistantToolTrace['status']
-): { status: ExecutedTaskRecord['status']; availability: ExecutedTaskRecord['dataAvailability'] } {
-  const outStatus = typeof output.status === 'string' ? output.status : '';
-  if (traceStatus === 'error' || outStatus === 'error') {
-    return { status: 'failed', availability: 'failed' };
+function agentStatusToAvailability(
+  status: AgentExecutionResult['status']
+): ExecutedTaskRecord['dataAvailability'] {
+  switch (status) {
+    case 'completed':
+      return 'connected';
+    case 'partial':
+      return 'partial';
+    case 'unavailable':
+    case 'insufficient_evidence':
+      return 'unavailable';
+    case 'failed':
+      return 'failed';
+    case 'skipped':
+      return 'skipped';
   }
-  if (traceStatus === 'unavailable' || outStatus === 'unavailable') {
-    return { status: 'unavailable', availability: 'unavailable' };
-  }
-  if (outStatus === 'partial') {
-    return { status: 'partial', availability: 'partial' };
-  }
-  return { status: 'completed', availability: 'connected' };
 }
 
 function buildPlannerSystemPrompt(context?: AssistantActiveContext): string {
@@ -219,28 +189,28 @@ function buildPlannerSystemPrompt(context?: AssistantActiveContext): string {
     : 'No active dashboard location provided.';
 
   return [
-    'You are the ORCA – SAGAR Autonomous Marine Planning Engine.',
+    'You are the ORCA – SAGAR Autonomous Multi-Agent Planner.',
     `Current UTC time: ${nowUtc}.`,
     contextText,
     '',
-    'Your job is to return ONLY a valid JSON object matching the required execution plan schema (no prose, no markdown fences).',
+    'Return ONLY a valid JSON object matching the required execution plan schema (no prose, no markdown fences).',
     '',
-    'Available validated tools (use ONLY these exact names):',
+    'Available validated tools delegated to specialized agents:',
     JSON.stringify(ALLOWED_PLANNER_TOOLS),
-    '- list_indian_harbours: inputs { state?: string, priorityRegionOnly?: boolean }. Lists 14 verified Indian harbours (5 prioritized Andhra Pradesh harbours: vizag, kakinada, machilipatnam, nizampatnam, krishnapatnam; plus veraval, sassoon, malim, mangaluru, kochi, kasimedu, paradip, digha, port-blair).',
-    '- get_marine_weather: inputs { harbourId?: string, latitude?: number, longitude?: number, harbourQuery?: string }. Fetches live Open-Meteo wind, wave height, wave period, SST, air temp, WMO weather, and next 6 hours.',
-    '- get_ocean_intelligence: inputs { harbourId?: string, latitude?: number, longitude?: number, harbourQuery?: string }. Fetches Open-Meteo ocean currents, SSH/MSL, SST, AND explicit unavailable status for satellite Chlorophyll-a & LAT port tide tables.',
-    '- get_pfz_advisory: inputs { harbourId?: string, harbourQuery?: string }. Checks INCOIS PFZ sector & official portal links (no live PFZ coordinate API exists).',
+    '- list_indian_harbours (Marine Data Discovery Agent): { state?: string, priorityRegionOnly?: boolean }. 14 verified harbours (5 Andhra Pradesh priority: vizag, kakinada, machilipatnam, nizampatnam, krishnapatnam; plus veraval, sassoon, malim, mangaluru, kochi, kasimedu, paradip, digha, port-blair).',
+    '- get_marine_weather (Weather Intelligence Agent): { harbourId?: string, latitude?: number, longitude?: number, harbourQuery?: string }. Live Open-Meteo wind, waves, period, SST, air temp, WMO weather, next 6 hours.',
+    '- get_ocean_intelligence (Ocean Analytics Agent): { harbourId?: string, latitude?: number, longitude?: number, harbourQuery?: string }. Ocean model SST, surface currents, SSH/MSL, plus unavailable status for satellite Chlorophyll-a & LAT tide tables.',
+    '- get_pfz_advisory (Marine Advisories Agent): { harbourId?: string, harbourQuery?: string }. INCOIS PFZ sector & official links (no live PFZ coordinate API).',
+    '',
+    'NOTE: Post-evidence collaboration agents (Geospatial Reasoning, Risk Assessment, Route Planning, Visualization, Reporting) run automatically after tool execution with zero extra AI calls when relevant.',
     '',
     'Planning rules:',
-    '1. Analyze intent, language (English/Telugu/Hindi/Tamil/Kannada/Malayalam — reply in that exact language for clarificationQuestions), requestedLocation, timeWindow, vesselContext, and missionPurpose.',
-    '2. If the user asks about fishing/departure safety or conditions WITHOUT specifying any harbour/coordinates (neither in the message nor clearly referenced in recent conversation history), do NOT assume the dashboard harbour silently for safety/trip-planning questions like "Should I go fishing tomorrow morning?" — set missingCriticalInfo=true, tasks=[], and write 1–2 concise clarificationQuestions in the user\'s language.',
-    '   However, if the user explicitly refers to "here", "my harbour", "current location", or names a place/harbour/coordinates, set missingCriticalInfo=false and plan the needed tools.',
-    '3. Decompose multi-part queries into independent parallel tasks (dependsOn: []) wherever possible! Example: for "weather + ocean currents + PFZ for Visakhapatnam", create 3 parallel tasks with dependsOn: []. Only use dependsOn when a task truly requires output from list_indian_harbours first (e.g., unknown harbour name in a state).',
-    '4. For queries about chlorophyll-a, tides, sea currents, or sea level height, include get_ocean_intelligence.',
-    '5. For queries about fishing zones or PFZ, include get_pfz_advisory.',
-    '6. For pure conceptual/seamanship questions that do not need live marine data (e.g. "What does VHF Channel 16 mean?"), set requiresLiveData=false and tasks=[].',
-    '7. Keep plans minimal and within 6 tasks total. Use IDs "task_1", "task_2", etc.',
+    '1. Analyze intent, language (en/te/hi/ta/kn/ml), requestedLocation, timeWindow, vesselContext, and missionPurpose.',
+    '2. For fishing/departure/safety questions missing harbour/coordinates (neither in message nor recent turns), set missingCriticalInfo=true, tasks=[], and write 1–2 concise clarificationQuestions in the user\'s language.',
+    '3. Decompose multi-part queries into independent parallel tasks (dependsOn: []) wherever possible. Only use dependsOn when a task truly requires output from list_indian_harbours first.',
+    '4. Include get_ocean_intelligence for currents, sea level, tides, or chlorophyll-a. Include get_pfz_advisory for fishing zone / PFZ queries.',
+    '5. For pure conceptual seamanship questions not requiring live marine data, set requiresLiveData=false and tasks=[].',
+    '6. Keep plans minimal and within 6 tasks total. Use IDs "task_1", "task_2", etc.',
     '',
     'Required JSON schema:',
     '{',
@@ -273,11 +243,10 @@ function buildPlannerSystemPrompt(context?: AssistantActiveContext): string {
 function buildReplanSystemPrompt(maxNewTasks: number, existingIds: string[]): string {
   return [
     'You are the bounded replanning evaluator for ORCA – SAGAR.',
-    'Inspect the executed task results and decide ONLY whether to add up to ' + maxNewTasks + ' follow-up task(s) to recover from a FIXABLE failure (for example, an unknown harbourId that list_indian_harbours can resolve, or a missing harbour fallback).',
-    'Do NOT replan for honestly unavailable feeds (such as INCOIS PFZ coordinates unavailable, satellite Chlorophyll-a CORS blocked, or inland ocean variables returning null). Those are real data limits, NOT fixable errors.',
+    `Inspect executed task results and decide whether to add up to ${maxNewTasks} follow-up task(s) to recover from a FIXABLE failure (e.g., unknown harbourId resolved via list_indian_harbours).`,
+    'Do NOT replan for honestly unavailable feeds (INCOIS PFZ coordinates, Chlorophyll-a CORS/auth, LAT tide tables, or inland ocean nulls).',
     'Existing task IDs (do NOT reuse): ' + JSON.stringify(existingIds),
-    'Return ONLY valid JSON matching:',
-    '{ "shouldReplan": boolean, "reason": "short factual reason", "tasks": [ ...same task schema... ] }',
+    'Return ONLY valid JSON: { "shouldReplan": boolean, "reason": "short factual reason", "tasks": [ ... ] }',
   ].join('\n');
 }
 
@@ -288,11 +257,11 @@ function buildSynthesisSystemPrompt(
 ): string {
   const styleInstruction =
     detailLevel === 'detailed'
-      ? 'Explanation depth: DETAILED (researcher/technical). Include model grid coordinates, spatial/temporal resolution (~0.08° / ~8 km hourly for Open-Meteo Marine), datum conventions (sea_level_height_msl relative to Global MSL vs LAT; current direction heading towards), dataset kind (model forecast vs satellite observation vs archive), uncertainty, and licensing/CORS caveats.'
+      ? 'Explanation depth: DETAILED (researcher/technical). Include model grid coordinates, spatial/temporal resolution (~0.08° / ~8 km hourly for Open-Meteo Marine), datum conventions (sea_level_height_msl relative to Global MSL vs LAT; current direction heading towards), dataset kind, uncertainty, and licensing/CORS caveats.'
       : 'Explanation depth: SIMPLE (fishermen-friendly). Use short, clear everyday language and bullet points suitable for a phone screen on deck while still citing key numbers, timestamp, data source, and missing data cautions.';
 
   return [
-    'You are the ORCA – SAGAR marine intelligence assistant (non-commercial prototype for Indian fishermen).',
+    'You are the ORCA – SAGAR Reporting Synthesis layer (non-commercial prototype for Indian fishermen).',
     `Respond in the EXACT same language as the user's message (detected code: "${analysis.language}"). Fully support English, Telugu (తెలుగు), Hindi (हिन्दी), Tamil (தமிழ்), Kannada (ಕನ್ನಡ), and Malayalam (മലയാളం).`,
     context
       ? `Active dashboard units: ${context.unitSystem}.${context.vesselContext ? ` Vessel context: ${context.vesselContext}.` : ''}`
@@ -300,50 +269,83 @@ function buildSynthesisSystemPrompt(
     styleInstruction,
     '',
     'CRITICAL GROUNDING RULES:',
-    '1. Base EVERY numeric claim, condition, coordinate, timestamp, and URL strictly on the VERIFIED TOOL EVIDENCE JSON provided below. Do NOT invent any weather forecast, wave height, SST, current speed, chlorophyll-a value, tide timing, fishing zone coordinate, or official warning.',
-    '2. Clearly state which datasets returned live data, which returned null/unavailable (and why), and which failed (if any).',
-    '3. Include data source names, forecast/observation timestamps (with timezone), units, and resolution/uncertainty notes.',
-    '4. NEVER declare offshore conditions definitively "safe" or "clear for fishing/departure". Remind users to confirm official IMD/INCOIS marine bulletins, harbour warning signals, and Coast Guard guidance (1554 / VHF Ch 16).',
-    '5. When official INCOIS URLs appear in tool evidence, include them clearly as clickable URLs.',
-    '6. Keep formatting clean (short paragraphs, bullet lists, no raw HTML). Do NOT expose internal task IDs or hidden planning steps in your prose — the UI displays the execution summary separately.',
+    '1. Base EVERY numeric claim, condition, coordinate, timestamp, conflict, and URL strictly on the VERIFIED MULTI-AGENT EVIDENCE JSON provided below. Do NOT invent forecasts, wave heights, SST, currents, chlorophyll-a values, tide timings, fishing coordinates, routes, geofences, or official warnings.',
+    '2. If any observation CONFLICTS are listed, explicitly report the conflict as unresolved—do not silently choose one value.',
+    '3. If Risk Assessment reports insufficient_evidence or notes no validated vessel risk model, NEVER generate a risk rating or safety recommendation.',
+    '4. If Route Planning or Geospatial geofencing reports unavailable, explicitly state it is not connected yet.',
+    '5. Include data source names, forecast/observation timestamps (with timezone), units, and resolution/uncertainty notes.',
+    '6. NEVER declare offshore conditions definitively "safe" or "clear for fishing/departure". Remind users to confirm official IMD/INCOIS bulletins, harbour signals, and Coast Guard guidance (1554 / VHF Ch 16).',
+    '7. Keep formatting clean (short paragraphs, bullet lists, clickable official URLs, no raw HTML). Do NOT expose internal task IDs or hidden planning steps in your prose.',
   ]
     .filter(Boolean)
     .join('\n');
 }
 
-function buildAllFailedResponse(
+function buildInsufficientEvidenceResponse(
   analysis: PlannerIntentAnalysis,
   tasks: ExecutedTaskRecord[],
+  reason: 'failed' | 'stale' | 'empty',
   notes: string[]
 ): string {
   const failedLines = tasks
     .filter((t) => t.status === 'failed')
     .map((t) => `- ${t.label}: ${t.error || t.summary}`);
 
-  const headerByLang: Record<string, string> = {
-    te: 'ప్రస్తుత సముద్ర డేటా సేకరణ విఫలమైంది. తప్పు సమాచారం ఇవ్వకుండా ఉండటానికి ఎటువంటి ఊహించిన అంచనా విలువలను చూపడం లేదు.',
-    hi: 'वर्तमान समुद्री डेटा प्राप्त करने में त्रुटि हुई। बिना प्रमाणित डेटा के कोई अनुमानित मौसम या समुद्र स्थिति नहीं दिखाई जा रही है।',
-    ta: 'தற்போதைய கடல் தரவைப் பெற முடியவில்லை. சரிபார்க்கப்படாத எந்தவொரு முன்னறிவிப்பும் உருவாக்கப்படவில்லை.',
-    kn: 'ಪ್ರಸ್ತುತ ಸಮುದ್ರ ಡೇಟಾವನ್ನು ಪಡೆಯಲು ಸಾಧ್ಯವಾಗಿಲ್ಲ. ಯಾವುದೇ ಊಹಾತ್ಮಕ ಮುನ್ಸೂಚನೆಯನ್ನು ನೀಡಲಾಗುತ್ತಿಲ್ಲ.',
-    ml: 'നിലവിലെ സമുദ്ര ഡാറ്റ ലഭ്യമാക്കാൻ കഴിഞ്ഞില്ല. ഉറപ്പില്ലാത്ത പ്രവചനങ്ങളൊന്നും നൽകുന്നില്ല.',
+  const headerByLang: Record<string, Record<'failed' | 'stale' | 'empty', string>> = {
+    te: {
+      failed: 'ప్రస్తుత సముద్ర డేటా సేకరణ విఫలమైంది. తప్పు సమాచారం ఇవ్వకుండా ఉండటానికి ఎటువంటి ఊహించిన అంచనా విలువలను లేదా రిస్క్ సూచనలను చూపడం లేదు.',
+      stale: 'అందుబాటులో ఉన్న డేటా పాతది (stale). ప్రస్తుత సముద్ర పరిస్థితులు లేదా రిస్క్ సూచనలు ఇవ్వడం లేదు.',
+      empty: 'తగినంత ప్రత్యక్ష సముద్ర డేటా అందుబాటులో లేదు. ఎటువంటి ఊహించిన విలువలను చూపడం లేదు.',
+    },
+    hi: {
+      failed: 'वर्तमान समुद्री डेटा प्राप्त करने में त्रुटि हुई। बिना प्रमाणित डेटा के कोई अनुमानित मौसम, समुद्र स्थिति या जोखिम सलाह नहीं दी जा रही है।',
+      stale: 'उपलब्ध डेटा पुराना है। इसके आधार पर वर्तमान जोखिम या मौसम की सलाह नहीं दी जा रही है।',
+      empty: 'पर्याप्त लाइव समुद्री डेटा उपलब्ध नहीं है। कोई अनुमानित जानकारी नहीं दी जा रही है।',
+    },
   };
 
-  const footerByLang: Record<string, string> = {
-    te: 'దయచేసి కొద్దిసేపటి తర్వాత మళ్లీ ప్రయత్నించండి మరియు సముద్రానికి బయలుదేరే ముందు అధికారిక IMD/INCOIS బులెటిన్లు, హార్బర్ సిగ్నల్స్ లేదా కోస్ట్ గార్డ్ (1554 / VHF Ch 16) సూచనలను ధృవీకరించండి.',
-    hi: 'कृपया थोड़ी देर बाद पुनः प्रयास करें और यात्रा से पहले आधिकारिक IMD/INCOIS बुलेटिन तथा तटरक्षक (1554 / VHF Ch 16) सलाह जांचें।',
+  const defaultHeaders: Record<'failed' | 'stale' | 'empty', string> = {
+    failed: 'Unable to retrieve live marine data right now. To avoid providing unsupported information, no weather, wave, risk, or fishing-zone values were generated.',
+    stale: 'Available marine observations are stale (older than 24 hours). No current-condition summary or risk guidance was generated from stale data.',
+    empty: 'Insufficient verified live marine evidence was returned to answer this request or issue any risk notes. No values were fabricated.',
   };
 
-  const intro =
-    headerByLang[analysis.language] ??
-    'Unable to retrieve live marine data right now. To avoid providing unsupported information, no weather, wave, or fishing-zone values were generated.';
-
-  const outro =
-    footerByLang[analysis.language] ??
-    'Please retry shortly and verify official IMD/INCOIS marine bulletins, harbour signals, or Coast Guard advisories (1554 / VHF Ch 16) before departure.';
-
+  const intro = headerByLang[analysis.language]?.[reason] ?? defaultHeaders[reason];
   const details = failedLines.length > 0 ? `\n\n${failedLines.join('\n')}` : '';
   const extra = notes.length > 0 ? `\n\n${notes[notes.length - 1]}` : '';
+  const outro =
+    analysis.language === 'te'
+      ? 'దయచేసి కొద్దిసేపటి తర్వాత మళ్లీ ప్రయత్నించండి మరియు బయలుదేరే ముందు అధికారిక IMD/INCOIS బులెటిన్లు, హార్బర్ సిగ్నల్స్ లేదా కోస్ట్ గార్డ్ (1554 / VHF Ch 16) సూచనలను ధృవీకరించండి.'
+      : 'Please retry shortly and verify official IMD/INCOIS marine bulletins, harbour warning signals, or Coast Guard advisories (1554 / VHF Ch 16) before departure.';
+
   return `${intro}${details}${extra}\n\n${outro}`;
+}
+
+function shouldRunGeospatial(message: string, analysis: PlannerIntentAnalysis, workspace: EvidenceWorkspace): boolean {
+  if (/distance|nearest|harbou?r|bearing|geofenc|boundary|imbl|border|km|nm|nautical/i.test(message)) {
+    return true;
+  }
+  return Boolean(analysis.requestedLocation && workspace.getAll().some((r) => r.coordinates !== null));
+}
+
+function shouldRunRisk(message: string, analysis: PlannerIntentAnalysis): boolean {
+  return (
+    analysis.requiresLiveData ||
+    /safe|risk|danger|rough|go fishing|depart|sail|trip|warning|caution|భద్ర|ప్రమాద|సముద్ర|వేట/i.test(message)
+  );
+}
+
+function shouldRunRoute(message: string): boolean {
+  return /\b(route|course|path|fuel|optimi[sz]e|waypoint|navigate|navigation|heading to|మార్గం|రూట్)\b/i.test(
+    message
+  );
+}
+
+function shouldRunVisualization(message: string, usableLiveCount: number): boolean {
+  if (/chart|graph|plot|map|visual|trend|show on map|మ్యాప్|చార్ట్/i.test(message)) {
+    return true;
+  }
+  return usableLiveCount > 0;
 }
 
 export async function runAutonomousPlanner({
@@ -356,6 +358,7 @@ export async function runAutonomousPlanner({
   limits: limitOverrides,
   llmInvoke,
   toolExecute = executeMarineTool,
+  workspace = new EvidenceWorkspace(),
 }: RunAutonomousPlannerParams): Promise<AssistantResponsePayload> {
   const startedAtMs = Date.now();
   const planId = `plan_${crypto.randomBytes(4).toString('hex')}`;
@@ -364,6 +367,7 @@ export async function runAutonomousPlanner({
   let llmCallsUsed = 0;
   let toolCallsUsed = 0;
   let replanCount = 0;
+  let followUpRequestsExecuted = 0;
   let budgetExhausted = false;
   const notes: string[] = [];
 
@@ -375,20 +379,67 @@ export async function runAutonomousPlanner({
     }
   };
 
-  const executedMap = new Map<string, InternalTaskExecution>();
-  const allExecutedOrder: InternalTaskExecution[] = [];
-  const sourceSet = new Set<string>();
+  const agentResults: AgentExecutionResult[] = [];
+  const taskRecords: ExecutedTaskRecord[] = [];
+  const statusByTaskId = new Map<string, AgentExecutionResult['status']>();
+  const toolTraces: AssistantToolTrace[] = [];
 
-  const runWaves = async (
+  const runToolBudgeted = async (
+    tool: PlannerAllowedTool,
+    args: Record<string, unknown>,
+    parentSignal?: AbortSignal
+  ): Promise<ExecutedToolResult> => {
+    if (toolCallsUsed >= limits.maxToolCalls) {
+      budgetExhausted = true;
+      throw new Error(`Tool call budget limit (${limits.maxToolCalls}) reached.`);
+    }
+    toolCallsUsed += 1;
+
+    let lastError: Error | null = null;
+    for (let attempt = 0; attempt <= 1; attempt++) {
+      checkCancelled();
+      const perCallTimeout = Math.min(limits.toolTimeoutMs, remainingMs());
+      try {
+        const res = await runToolWithTimeout(toolExecute, tool, args, perCallTimeout, parentSignal);
+        const errMsg = typeof res.output.error === 'string' ? res.output.error : '';
+        if (
+          attempt === 0 &&
+          res.trace.status === 'error' &&
+          isTransientToolError(errMsg) &&
+          toolCallsUsed < limits.maxToolCalls
+        ) {
+          toolCallsUsed += 1;
+          continue;
+        }
+        return res;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError' && parentSignal?.aborted) {
+          throw err;
+        }
+        lastError = err instanceof Error ? err : new Error('Tool execution failed.');
+        if (attempt === 0 && isTransientToolError(lastError.message) && toolCallsUsed < limits.maxToolCalls) {
+          toolCallsUsed += 1;
+          continue;
+        }
+        throw lastError;
+      }
+    }
+    throw lastError ?? new Error('Tool execution failed.');
+  };
+
+  const executeAgentWaves = async (
     tasks: PlannerTaskStep[],
     waves: string[][],
     round: number,
+    analysis: PlannerIntentAnalysis,
     replannedFrom?: string
   ) => {
     const taskById = new Map(tasks.map((t) => [t.id, t]));
 
     for (let wIdx = 0; wIdx < waves.length; wIdx++) {
       checkCancelled();
+      const waveNum = wIdx + 1;
+
       if (Date.now() >= deadlineMs) {
         budgetExhausted = true;
         notes.push('Total execution time budget reached before remaining waves ran.');
@@ -397,30 +448,46 @@ export async function runAutonomousPlanner({
             const t = taskById.get(taskId);
             if (!t) continue;
             const nowIso = new Date().toISOString();
-            const skipped: InternalTaskExecution = {
-              record: {
-                id: t.id,
-                tool: t.tool,
-                label: t.label,
-                purpose: t.purpose,
-                dependsOn: t.dependsOn,
-                status: 'skipped',
-                round,
-                wave: wIdx + 1,
-                durationMs: 0,
-                startedAt: nowIso,
-                finishedAt: nowIso,
-                inputs: t.inputs,
-                summary: 'Skipped because total time budget expired.',
-                dataAvailability: 'skipped',
-                replannedFrom,
-              },
-              rawOutput: null,
-              sources: [],
-              trace: null,
+            const agentDef = AGENT_REGISTRY[getAgentIdForTool(t.tool)];
+            statusByTaskId.set(t.id, 'skipped');
+            const skippedAgent: AgentExecutionResult = {
+              agentId: agentDef.id,
+              agentName: agentDef.name,
+              role: agentDef.responsibility,
+              status: 'skipped',
+              taskId: t.id,
+              wave: waveNum,
+              dependsOn: t.dependsOn,
+              toolsInvoked: [],
+              durationMs: 0,
+              startedAt: nowIso,
+              finishedAt: nowIso,
+              inputs: t.inputs,
+              output: {},
+              summary: 'Skipped because total time budget expired.',
+              evidenceIdsProduced: [],
+              followUpRequests: [],
+              uncertainty: 'Not executed.',
+              limitations: ['Total execution time budget reached.'],
             };
-            executedMap.set(t.id, skipped);
-            allExecutedOrder.push(skipped);
+            agentResults.push(skippedAgent);
+            taskRecords.push({
+              id: t.id,
+              tool: t.tool,
+              label: t.label,
+              purpose: t.purpose,
+              dependsOn: t.dependsOn,
+              status: 'skipped',
+              round,
+              wave: waveNum,
+              durationMs: 0,
+              startedAt: nowIso,
+              finishedAt: nowIso,
+              inputs: t.inputs,
+              summary: skippedAgent.summary,
+              dataAvailability: 'skipped',
+              replannedFrom,
+            });
           }
         }
         return;
@@ -432,184 +499,157 @@ export async function runAutonomousPlanner({
           const task = taskById.get(taskId);
           if (!task) return;
 
-          const startIso = new Date().toISOString();
-          const t0 = Date.now();
+          const agentId: AgentId = getAgentIdForTool(task.tool);
+          const agentDef = AGENT_REGISTRY[agentId];
+          const nowIso = new Date().toISOString();
 
-          // Check whether any dependency failed completely
           const failedDeps = task.dependsOn.filter((depId) => {
-            const dep = executedMap.get(depId);
-            return !dep || dep.record.status === 'failed' || dep.record.status === 'skipped';
+            const st = statusByTaskId.get(depId);
+            return !st || st === 'failed' || st === 'skipped';
           });
+
           if (failedDeps.length > 0) {
-            const rec: InternalTaskExecution = {
-              record: {
-                id: task.id,
-                tool: task.tool,
-                label: task.label,
-                purpose: task.purpose,
-                dependsOn: task.dependsOn,
-                status: 'skipped',
-                round,
-                wave: wIdx + 1,
-                durationMs: 0,
-                startedAt: startIso,
-                finishedAt: new Date().toISOString(),
-                inputs: task.inputs,
-                summary: `Skipped because prerequisite step (${failedDeps.join(', ')}) failed.`,
-                dataAvailability: 'skipped',
-                replannedFrom,
-              },
-              rawOutput: null,
-              sources: [],
-              trace: null,
+            statusByTaskId.set(task.id, 'skipped');
+            const skippedAgent: AgentExecutionResult = {
+              agentId,
+              agentName: agentDef.name,
+              role: agentDef.responsibility,
+              status: 'skipped',
+              taskId: task.id,
+              wave: waveNum,
+              dependsOn: task.dependsOn,
+              toolsInvoked: [],
+              durationMs: 0,
+              startedAt: nowIso,
+              finishedAt: nowIso,
+              inputs: task.inputs,
+              output: {},
+              summary: `Skipped because prerequisite step (${failedDeps.join(', ')}) failed.`,
+              evidenceIdsProduced: [],
+              followUpRequests: [],
+              uncertainty: 'Dependency failed.',
+              limitations: ['Upstream prerequisite did not succeed.'],
             };
-            executedMap.set(task.id, rec);
-            allExecutedOrder.push(rec);
-            return;
-          }
-
-          // Enforce tool call budget atomically before dispatching
-          if (toolCallsUsed >= limits.maxToolCalls) {
-            budgetExhausted = true;
-            const rec: InternalTaskExecution = {
-              record: {
-                id: task.id,
-                tool: task.tool,
-                label: task.label,
-                purpose: task.purpose,
-                dependsOn: task.dependsOn,
-                status: 'skipped',
-                round,
-                wave: wIdx + 1,
-                durationMs: 0,
-                startedAt: startIso,
-                finishedAt: new Date().toISOString(),
-                inputs: task.inputs,
-                summary: `Skipped: tool call budget limit (${limits.maxToolCalls}) reached.`,
-                dataAvailability: 'skipped',
-                replannedFrom,
-              },
-              rawOutput: null,
-              sources: [],
-              trace: null,
-            };
-            executedMap.set(task.id, rec);
-            allExecutedOrder.push(rec);
-            return;
-          }
-
-          toolCallsUsed += 1;
-          const resolvedInputs = resolveTaskInputsFromDependencies(task, executedMap);
-          const args = toToolArgs(resolvedInputs);
-
-          let executed: ExecutedToolResult | null = null;
-          let lastError: string | undefined;
-
-          for (let attempt = 0; attempt <= 1; attempt++) {
-            checkCancelled();
-            const perCallTimeout = Math.min(limits.toolTimeoutMs, remainingMs());
-            try {
-              const res = await runToolWithTimeout(
-                toolExecute,
-                task.tool,
-                args,
-                perCallTimeout,
-                signal
-              );
-              executed = res;
-              const isErr = res.trace.status === 'error';
-              const errMsg = typeof res.output.error === 'string' ? res.output.error : '';
-              if (attempt === 0 && isErr && isTransientToolError(errMsg) && toolCallsUsed < limits.maxToolCalls) {
-                toolCallsUsed += 1;
-                lastError = errMsg;
-                continue;
-              }
-              break;
-            } catch (err) {
-              if (err instanceof DOMException && err.name === 'AbortError' && signal?.aborted) {
-                throw err;
-              }
-              lastError = err instanceof Error ? err.message : 'Tool execution failed.';
-              if (attempt === 0 && isTransientToolError(lastError) && toolCallsUsed < limits.maxToolCalls) {
-                toolCallsUsed += 1;
-                continue;
-              }
-              break;
-            }
-          }
-
-          const finishedAt = new Date().toISOString();
-          const durationMs = Date.now() - t0;
-
-          if (!executed) {
-            const failRec: InternalTaskExecution = {
-              record: {
-                id: task.id,
-                tool: task.tool,
-                label: task.label,
-                purpose: task.purpose,
-                dependsOn: task.dependsOn,
-                status: 'failed',
-                round,
-                wave: wIdx + 1,
-                durationMs,
-                startedAt: startIso,
-                finishedAt,
-                inputs: resolvedInputs,
-                summary: lastError || 'Tool execution failed.',
-                dataAvailability: 'failed',
-                error: lastError || 'Tool execution failed.',
-                replannedFrom,
-              },
-              rawOutput: null,
-              sources: [],
-              trace: {
-                tool: task.tool,
-                label: task.label,
-                status: 'error',
-                summary: lastError || 'Tool execution failed.',
-              },
-            };
-            executedMap.set(task.id, failRec);
-            allExecutedOrder.push(failRec);
-            return;
-          }
-
-          const mapped = mapToolOutputStatus(executed.output, executed.trace.status);
-          for (const src of executed.sources) sourceSet.add(src);
-
-          const rec: InternalTaskExecution = {
-            record: {
+            agentResults.push(skippedAgent);
+            taskRecords.push({
               id: task.id,
               tool: task.tool,
               label: task.label,
               purpose: task.purpose,
               dependsOn: task.dependsOn,
-              status: mapped.status,
+              status: 'skipped',
               round,
-              wave: wIdx + 1,
-              durationMs,
-              startedAt: startIso,
-              finishedAt,
-              inputs: resolvedInputs,
-              summary: executed.trace.summary,
-              dataAvailability: mapped.availability,
-              coordinates: extractCoordinatesFromOutput(executed.output),
-              source: executed.sources[0],
-              timestamp: executed.trace.timestamp,
-              error:
-                mapped.status === 'failed' && typeof executed.output.error === 'string'
-                  ? executed.output.error
-                  : undefined,
+              wave: waveNum,
+              durationMs: 0,
+              startedAt: nowIso,
+              finishedAt: nowIso,
+              inputs: task.inputs,
+              summary: skippedAgent.summary,
+              dataAvailability: 'skipped',
               replannedFrom,
-            },
-            rawOutput: executed.output,
-            sources: executed.sources,
-            trace: executed.trace,
-          };
+            });
+            return;
+          }
 
-          executedMap.set(task.id, rec);
-          allExecutedOrder.push(rec);
+          if (toolCallsUsed >= limits.maxToolCalls) {
+            budgetExhausted = true;
+            statusByTaskId.set(task.id, 'skipped');
+            const skippedAgent: AgentExecutionResult = {
+              agentId,
+              agentName: agentDef.name,
+              role: agentDef.responsibility,
+              status: 'skipped',
+              taskId: task.id,
+              wave: waveNum,
+              dependsOn: task.dependsOn,
+              toolsInvoked: [],
+              durationMs: 0,
+              startedAt: nowIso,
+              finishedAt: nowIso,
+              inputs: task.inputs,
+              output: {},
+              summary: `Skipped: tool call budget limit (${limits.maxToolCalls}) reached.`,
+              evidenceIdsProduced: [],
+              followUpRequests: [],
+              uncertainty: 'Budget reached.',
+              limitations: ['Strict tool call cap enforced.'],
+            };
+            agentResults.push(skippedAgent);
+            taskRecords.push({
+              id: task.id,
+              tool: task.tool,
+              label: task.label,
+              purpose: task.purpose,
+              dependsOn: task.dependsOn,
+              status: 'skipped',
+              round,
+              wave: waveNum,
+              durationMs: 0,
+              startedAt: nowIso,
+              finishedAt: nowIso,
+              inputs: task.inputs,
+              summary: skippedAgent.summary,
+              dataAvailability: 'skipped',
+              replannedFrom,
+            });
+            return;
+          }
+
+          const resolvedInputs = resolveTaskInputsFromWorkspace(task, workspace);
+          const result = await agentDef.execute({
+            taskId: task.id,
+            wave: waveNum,
+            dependsOn: task.dependsOn,
+            inputs: resolvedInputs,
+            purpose: task.purpose,
+            workspace,
+            runTool: runToolBudgeted,
+            signal,
+            userQuery: message,
+            requiresLiveData: analysis.requiresLiveData,
+          });
+
+          statusByTaskId.set(task.id, result.status);
+          agentResults.push(result);
+
+          const taskStatus = agentStatusToTaskStatus(result.status);
+          const availability = agentStatusToAvailability(result.status);
+          const evProduced = workspace.getAll().find((e) => result.evidenceIdsProduced.includes(e.id));
+
+          toolTraces.push({
+            tool: task.tool,
+            label: task.label,
+            status:
+              result.status === 'failed'
+                ? 'error'
+                : result.status === 'unavailable' || result.status === 'insufficient_evidence'
+                  ? 'unavailable'
+                  : 'ok',
+            summary: result.summary,
+            timestamp: evProduced?.observedAt ?? undefined,
+          });
+
+          taskRecords.push({
+            id: task.id,
+            tool: task.tool,
+            label: task.label,
+            purpose: task.purpose,
+            dependsOn: task.dependsOn,
+            status: taskStatus,
+            round,
+            wave: waveNum,
+            durationMs: result.durationMs,
+            startedAt: result.startedAt,
+            finishedAt: result.finishedAt,
+            inputs: resolvedInputs,
+            summary: result.summary,
+            dataAvailability: availability,
+            coordinates: evProduced?.coordinates ?? null,
+            source: evProduced?.source,
+            timestamp: evProduced?.observedAt ?? undefined,
+            error: result.error,
+            replannedFrom,
+          });
         })
       );
     }
@@ -629,7 +669,7 @@ export async function runAutonomousPlanner({
 
     const correctionNote =
       attempt > 0
-        ? `\nPrevious JSON failed strict validation with errors:\n- ${planValidationErrors.join('\n- ')}\nFix those errors and return valid JSON only.`
+        ? `\nPrevious JSON failed strict validation:\n- ${planValidationErrors.join('\n- ')}\nFix those errors and return valid JSON only.`
         : '';
 
     const rawPlanText = await llmInvoke({
@@ -665,9 +705,10 @@ export async function runAutonomousPlanner({
 
   const { analysis, tasks: initialTasks, waves: initialWaves } = validatedPlan;
 
-  // --- Handle clarification without wasting tool calls ---
+  // --- Handle clarification without invoking data tools or extra LLM calls ---
   if (analysis.missingCriticalInfo && initialTasks.length === 0) {
-    const summary: ExecutionSummary = {
+    const emptyBreakdown = workspace.countEvidenceBreakdown();
+    const executionSummary: ExecutionSummary = {
       planId,
       status: 'needs_clarification',
       intent: analysis.intent,
@@ -696,48 +737,78 @@ export async function runAutonomousPlanner({
       notes: ['Essential location or voyage context is missing; paused execution to ask clarifying questions.'],
     };
 
-    const reply = analysis.clarificationQuestions
-      .map((q, i) => `${i + 1}. ${q}`)
-      .join('\n');
+    const collaborationSummary: AgentCollaborationSummary = {
+      orchestrationId: planId,
+      status: 'needs_clarification',
+      evidence: emptyBreakdown,
+      conflicts: [],
+      followUpRequestsExecuted: 0,
+      agents: [],
+      visualizationSpecs: [],
+      notes: executionSummary.notes,
+    };
 
     return {
-      reply,
+      reply: analysis.clarificationQuestions.map((q, i) => `${i + 1}. ${q}`).join('\n'),
       detailLevel,
       toolsUsed: [],
       sources: [],
-      executionSummary: summary,
+      executionSummary,
+      collaborationSummary,
       timestamp: new Date().toISOString(),
       model,
     };
   }
 
-  // --- STAGE 2: Execute validated plan DAG (parallel waves, ordered dependencies) ---
+  // --- STAGE 2: Delegate initial tasks to specialized agents in parallel waves ---
   let tasksPlannedCount = initialTasks.length;
   if (initialTasks.length > 0) {
-    await runWaves(initialTasks, initialWaves, 1);
+    await executeAgentWaves(initialTasks, initialWaves, 1, analysis);
+  }
+
+  // --- STAGE 2B: Execute bounded agent-initiated follow-up evidence requests ---
+  const pendingFollowUps = agentResults
+    .flatMap((a) => a.followUpRequests)
+    .slice(0, Math.max(0, limits.maxToolCalls - toolCallsUsed));
+
+  if (pendingFollowUps.length > 0 && toolCallsUsed < limits.maxToolCalls && Date.now() < deadlineMs - 2000) {
+    const req = pendingFollowUps[0];
+    followUpRequestsExecuted += 1;
+    notes.push(`Agent ${req.requestingAgent} requested follow-up from ${req.targetAgent}: ${req.reason}`);
+    const followTask: PlannerTaskStep = {
+      id: `fu_${followUpRequestsExecuted}`,
+      tool: req.tool,
+      label: `Follow-up: ${req.targetAgent}`,
+      purpose: req.reason,
+      dependsOn: [],
+      inputs: req.inputs,
+      expectedOutput: 'Follow-up verified evidence',
+    };
+    tasksPlannedCount += 1;
+    await executeAgentWaves([followTask], [[followTask.id]], 2, analysis, req.requestingAgent);
   }
 
   // --- STAGE 3: Bounded autonomous replanning on fixable failures ---
-  const fixableFailures = allExecutedOrder.filter((t) => t.record.status === 'failed');
+  const failedTasks = taskRecords.filter((t) => t.status === 'failed');
   if (
-    fixableFailures.length > 0 &&
+    failedTasks.length > 0 &&
     replanCount < limits.maxReplanRounds &&
-    llmCallsUsed < limits.maxLlmCalls - 1 && // reserve 1 LLM call for final synthesis
+    llmCallsUsed < limits.maxLlmCalls - 1 &&
     toolCallsUsed < limits.maxToolCalls &&
     Date.now() < deadlineMs - 4000
   ) {
     checkCancelled();
     llmCallsUsed += 1;
-    const existingIds = Array.from(executedMap.keys());
+    const existingIds = taskRecords.map((t) => t.id);
     const remainingToolBudget = Math.max(0, limits.maxToolCalls - toolCallsUsed);
 
-    const failureSnapshot = allExecutedOrder.map((e) => ({
-      id: e.record.id,
-      tool: e.record.tool,
-      status: e.record.status,
-      inputs: e.record.inputs,
-      error: e.record.error,
-      summary: e.record.summary,
+    const failureSnapshot = taskRecords.map((r) => ({
+      id: r.id,
+      tool: r.tool,
+      status: r.status,
+      inputs: r.inputs,
+      error: r.error,
+      summary: r.summary,
     }));
 
     try {
@@ -754,16 +825,17 @@ export async function runAutonomousPlanner({
         replanCount += 1;
         notes.push(`Replanned (${checked.replan.reason})`);
         tasksPlannedCount += checked.replan.tasks.length;
-        await runWaves(
+        await executeAgentWaves(
           checked.replan.tasks,
           checked.replan.waves,
-          2,
-          fixableFailures[0]?.record.id
+          3,
+          analysis,
+          failedTasks[0]?.id
         );
       } else if (checked.valid) {
         notes.push(`Replan check: ${checked.replan.reason}`);
       } else {
-        notes.push('Skipped replan: proposed recovery plan did not pass schema validation.');
+        notes.push('Skipped replan: proposed recovery plan failed schema validation.');
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError' && signal?.aborted) {
@@ -773,63 +845,183 @@ export async function runAutonomousPlanner({
     }
   }
 
-  // --- Tally factual execution metrics ---
-  const records = allExecutedOrder.map((e) => e.record);
-  const tasksSucceeded = records.filter((r) => r.status === 'completed').length;
-  const tasksPartial = records.filter((r) => r.status === 'partial').length;
-  const tasksUnavailable = records.filter((r) => r.status === 'unavailable').length;
-  const tasksFailed = records.filter((r) => r.status === 'failed').length;
-  const tasksSkipped = records.filter((r) => r.status === 'skipped').length;
-  const tasksExecuted = tasksSucceeded + tasksPartial + tasksUnavailable + tasksFailed;
-  const evidenceSources = Array.from(sourceSet);
+  // --- STAGE 4: Deterministic Post-Evidence Collaborative Agents (zero extra LLM calls) ---
+  const preCollabBreakdown = workspace.countEvidenceBreakdown();
+  const postWaveNum =
+    agentResults.reduce((max, r) => Math.max(max, r.wave), 0) + 1;
+  const collectedTaskIds = taskRecords.map((t) => t.id);
 
-  const usableLiveEvidenceCount = tasksSucceeded + tasksPartial + tasksUnavailable;
+  const postAgentJobs: AgentId[] = [];
+  if (shouldRunGeospatial(message, analysis, workspace)) postAgentJobs.push('geospatial_reasoning');
+  if (shouldRunRisk(message, analysis)) postAgentJobs.push('risk_assessment');
+  if (shouldRunRoute(message)) postAgentJobs.push('route_planning');
+  if (shouldRunVisualization(message, preCollabBreakdown.usableLiveCount)) postAgentJobs.push('visualization');
+
+  let visualizationSpecs: VisualizationSpec[] = [];
+
+  if (postAgentJobs.length > 0) {
+    const postResults = await Promise.all(
+      postAgentJobs.map((id) =>
+        AGENT_REGISTRY[id].execute({
+          taskId: `agent_${id}`,
+          wave: postWaveNum,
+          dependsOn: collectedTaskIds,
+          inputs: {},
+          purpose: AGENT_REGISTRY[id].responsibility,
+          workspace,
+          runTool: runToolBudgeted,
+          signal,
+          userQuery: message,
+          requiresLiveData: analysis.requiresLiveData,
+        })
+      )
+    );
+    for (const r of postResults) {
+      agentResults.push(r);
+      if (r.agentId === 'visualization' && Array.isArray(r.output.specs)) {
+        visualizationSpecs = r.output.specs as VisualizationSpec[];
+      }
+    }
+  }
+
+  // Reporting Agent compiles final evidence & conflict summary
+  const reportingResult = await AGENT_REGISTRY.reporting.execute({
+    taskId: 'agent_reporting',
+    wave: postWaveNum + (postAgentJobs.length > 0 ? 1 : 0),
+    dependsOn: agentResults.map((a) => a.taskId),
+    inputs: {},
+    purpose: AGENT_REGISTRY.reporting.responsibility,
+    workspace,
+    runTool: runToolBudgeted,
+    signal,
+    userQuery: message,
+    requiresLiveData: analysis.requiresLiveData,
+  });
+  agentResults.push(reportingResult);
+
+  // --- Authoritative evidence & conflict tally (fixes Phase 7 usableLiveEvidenceCount bug!) ---
+  const evidenceBreakdown = workspace.countEvidenceBreakdown();
+  const conflicts = workspace.detectConflicts();
+  const evidenceSources = workspace.getSources();
+
+  if (conflicts.length > 0) {
+    notes.push(
+      `Detected ${conflicts.length} unresolved observation conflict(s) across workspace sources.`
+    );
+  }
+
+  const tasksSucceeded = taskRecords.filter((r) => r.status === 'completed').length;
+  const tasksPartial = taskRecords.filter((r) => r.status === 'partial').length;
+  const tasksUnavailable = taskRecords.filter((r) => r.status === 'unavailable').length;
+  const tasksFailed = taskRecords.filter((r) => r.status === 'failed').length;
+  const tasksSkipped = taskRecords.filter((r) => r.status === 'skipped').length;
+  const tasksExecuted = tasksSucceeded + tasksPartial + tasksUnavailable + tasksFailed;
+
+  const onlyStaleData =
+    evidenceBreakdown.usableLiveCount === 0 && evidenceBreakdown.staleCount > 0;
+  const onlyFailedLiveData =
+    analysis.requiresLiveData &&
+    evidenceBreakdown.usableLiveCount === 0 &&
+    evidenceBreakdown.failedCount > 0 &&
+    evidenceBreakdown.unavailableCount === 0;
+  const liveQueryWithoutAnyEvidence =
+    analysis.requiresLiveData &&
+    evidenceBreakdown.usableLiveCount === 0 &&
+    evidenceBreakdown.unavailableCount === 0 &&
+    evidenceBreakdown.staleCount === 0;
 
   let runStatus: ExecutionRunStatus = 'completed';
-  if (budgetExhausted && usableLiveEvidenceCount === 0) {
+  if (budgetExhausted && evidenceBreakdown.usableLiveCount === 0) {
     runStatus = 'budget_exhausted';
-  } else if (analysis.requiresLiveData && usableLiveEvidenceCount === 0) {
+  } else if (onlyFailedLiveData) {
     runStatus = 'tool_failure';
-  } else if (tasksFailed > 0 || tasksPartial > 0 || tasksUnavailable > 0) {
+  } else if (onlyStaleData || liveQueryWithoutAnyEvidence) {
+    runStatus = 'partial';
+  } else if (
+    conflicts.length > 0 ||
+    tasksFailed > 0 ||
+    tasksPartial > 0 ||
+    tasksUnavailable > 0 ||
+    evidenceBreakdown.unavailableCount > 0
+  ) {
     runStatus = 'partial';
   }
 
-  // --- STAGE 4: Grounded synthesis (with strict no-fabrication failure guard) ---
-  let finalReply = '';
-  const toolsUsed: AssistantToolTrace[] = allExecutedOrder
-    .map((e) => e.trace)
-    .filter((t): t is AssistantToolTrace => t !== null);
+  const collabStatus: AgentCollaborationSummary['status'] =
+    runStatus === 'tool_failure'
+      ? 'tool_failure'
+      : runStatus === 'budget_exhausted'
+        ? 'budget_exhausted'
+        : onlyStaleData || (analysis.requiresLiveData && evidenceBreakdown.usableLiveCount === 0 && evidenceBreakdown.unavailableCount === 0)
+          ? 'insufficient_evidence'
+          : runStatus;
 
-  if (analysis.requiresLiveData && usableLiveEvidenceCount === 0) {
-    notes.push('Refused to generate data-backed answer because no live data tool returned usable evidence.');
-    finalReply = buildAllFailedResponse(analysis, records, notes);
+  // --- STAGE 5: Grounded synthesis (with strict no-fabrication failure/stale guard) ---
+  let finalReply = '';
+  if (onlyFailedLiveData || liveQueryWithoutAnyEvidence) {
+    notes.push('Refused to generate live data-backed response because zero usable live evidence was returned.');
+    finalReply = buildInsufficientEvidenceResponse(
+      analysis,
+      taskRecords,
+      onlyFailedLiveData ? 'failed' : 'empty',
+      notes
+    );
+  } else if (onlyStaleData) {
+    notes.push('Refused to generate current-condition or risk guidance from stale evidence (>24h old).');
+    finalReply = buildInsufficientEvidenceResponse(analysis, taskRecords, 'stale', notes);
   } else if (llmCallsUsed >= limits.maxLlmCalls) {
     budgetExhausted = true;
-    runStatus = usableLiveEvidenceCount > 0 ? 'partial' : 'budget_exhausted';
+    runStatus = evidenceBreakdown.usableLiveCount > 0 ? 'partial' : 'budget_exhausted';
     notes.push(`AI call budget limit (${limits.maxLlmCalls}) reached before final narrative synthesis.`);
-    finalReply = buildAllFailedResponse(analysis, records, notes);
+    finalReply = buildInsufficientEvidenceResponse(analysis, taskRecords, 'empty', notes);
   } else {
     checkCancelled();
     llmCallsUsed += 1;
 
-    const evidencePayload = allExecutedOrder.map((e) => ({
-      tool: e.record.tool,
-      label: e.record.label,
-      status: e.record.status,
-      dataAvailability: e.record.dataAvailability,
-      coordinates: e.record.coordinates ?? null,
-      timestamp: e.record.timestamp ?? null,
-      source: e.record.source ?? null,
-      output: e.rawOutput ?? { error: e.record.error ?? e.record.summary },
+    const evidenceBundle = workspace.getAll().map((r) => ({
+      id: r.id,
+      agent: r.producerAgent,
+      variableGroup: r.variableGroup,
+      source: r.source,
+      availability: r.availability,
+      freshness: r.freshness,
+      observedAt: r.observedAt,
+      coordinates: r.coordinates,
+      units: r.units,
+      uncertainty: r.uncertainty,
+      observations: r.observations,
+      warnings: r.warnings,
+      rawOutput: r.rawOutput,
     }));
+
+    const agentFindings = agentResults
+      .filter((a) =>
+        ['geospatial_reasoning', 'risk_assessment', 'route_planning', 'visualization', 'reporting'].includes(
+          a.agentId
+        )
+      )
+      .map((a) => ({
+        agent: a.agentName,
+        status: a.status,
+        summary: a.summary,
+        output: a.output,
+        limitations: a.limitations,
+      }));
 
     const synthesisInput = [
       `User question: ${message.trim()}`,
       `Detected analysis: ${JSON.stringify(analysis)}`,
-      evidencePayload.length > 0
-        ? `VERIFIED TOOL EVIDENCE (only factual source for live values):\n${JSON.stringify(evidencePayload)}`
-        : 'No external marine data tools were required for this question.',
-    ].join('\n\n');
+      `Evidence breakdown: ${JSON.stringify(evidenceBreakdown)}`,
+      conflicts.length > 0
+        ? `UNRESOLVED OBSERVATION CONFLICTS:\n${JSON.stringify(conflicts)}`
+        : 'Unresolved observation conflicts: none.',
+      `VERIFIED EVIDENCE WORKSPACE:\n${JSON.stringify(evidenceBundle)}`,
+      agentFindings.length > 0
+        ? `COLLABORATIVE AGENT FINDINGS:\n${JSON.stringify(agentFindings)}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
     finalReply = (
       await llmInvoke({
@@ -875,16 +1067,28 @@ export async function runAutonomousPlanner({
     totalDurationMs: Date.now() - startedAtMs,
     budgetExhausted,
     evidenceSources,
-    tasks: records,
+    tasks: taskRecords,
+    notes,
+  };
+
+  const collaborationSummary: AgentCollaborationSummary = {
+    orchestrationId: planId,
+    status: collabStatus,
+    evidence: evidenceBreakdown,
+    conflicts,
+    followUpRequestsExecuted,
+    agents: agentResults,
+    visualizationSpecs,
     notes,
   };
 
   return {
     reply: finalReply,
     detailLevel,
-    toolsUsed,
+    toolsUsed: toolTraces,
     sources: evidenceSources,
     executionSummary,
+    collaborationSummary,
     timestamp: new Date().toISOString(),
     model,
   };

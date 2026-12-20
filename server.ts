@@ -14,6 +14,7 @@ import {
   isGeminiConfigured,
   runMarineAssistant,
 } from './src/server/geminiAssistant';
+import { getAgentCatalog } from './src/server/agentRegistry';
 import { PLANNER_LIMITS } from './src/server/planSchema';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -130,6 +131,7 @@ async function createApp() {
         'Live Cyclone & Rough-Sea Warning Feed (not connected)',
       ],
       plannerLimits: PLANNER_LIMITS,
+      agentCatalog: getAgentCatalog(),
     };
     res.setHeader('Cache-Control', 'no-store');
     res.json(status);

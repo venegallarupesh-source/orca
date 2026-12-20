@@ -1,3 +1,5 @@
+import type { AgentCatalogEntry, AgentCollaborationSummary } from './agents';
+
 export type AssistantDetailLevel = 'simple' | 'detailed';
 
 export type AssistantToolStatus = 'ok' | 'unavailable' | 'error';
@@ -125,6 +127,7 @@ export interface AssistantMessage {
   toolsUsed?: AssistantToolTrace[];
   sources?: string[];
   executionSummary?: ExecutionSummary;
+  collaborationSummary?: AgentCollaborationSummary;
   error?: boolean;
 }
 
@@ -156,6 +159,7 @@ export interface AssistantResponsePayload {
   toolsUsed: AssistantToolTrace[];
   sources: string[];
   executionSummary?: ExecutionSummary;
+  collaborationSummary?: AgentCollaborationSummary;
   timestamp: string;
   model: string;
 }
@@ -180,4 +184,5 @@ export interface AssistantStatusResponse {
   connectedFeeds: string[];
   unavailableFeeds: string[];
   plannerLimits: PlannerLimitsInfo;
+  agentCatalog: AgentCatalogEntry[];
 }

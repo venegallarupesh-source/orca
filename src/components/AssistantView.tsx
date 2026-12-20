@@ -14,6 +14,10 @@ import {
 import { STATIC_REFERENCE_TOPICS } from '../data/platformContent';
 import { formatCoordinates } from '../services/marineWeatherService';
 import type {
+  AgentCollaborationSummary,
+  AgentExecutionResult,
+} from '../types/agents';
+import type {
   AssistantDetailLevel,
   AssistantMessage,
   AssistantResponsePayload,
@@ -221,6 +225,247 @@ function taskStatusBadge(status: ExecutedTaskRecord['status']): {
     default:
       return { label: status.toUpperCase(), className: 'text-[#526A7E] dark:text-[#7E9AB3]' };
   }
+}
+
+const COLLAB_STATUS_META: Record<
+  AgentCollaborationSummary['status'],
+  { label: string; className: string }
+> = {
+  completed: {
+    label: 'COMPLETED',
+    className: 'text-[#0E7490] dark:text-[#38BDF8]',
+  },
+  partial: {
+    label: 'PARTIAL DATA',
+    className: 'text-[#9A3412] dark:text-[#FDBA74]',
+  },
+  insufficient_evidence: {
+    label: 'INSUFFICIENT EVIDENCE',
+    className: 'text-[#9A3412] dark:text-[#FDBA74]',
+  },
+  needs_clarification: {
+    label: 'CLARIFICATION NEEDED',
+    className: 'text-[#0A5E7A] dark:text-[#7DD3FC]',
+  },
+  tool_failure: {
+    label: 'TOOL FAILURE',
+    className: 'text-[#B91C1C] dark:text-[#FCA5A5]',
+  },
+  budget_exhausted: {
+    label: 'BUDGET REACHED',
+    className: 'text-[#9A3412] dark:text-[#FDBA74]',
+  },
+};
+
+function agentStatusBadge(status: AgentExecutionResult['status']): {
+  label: string;
+  className: string;
+} {
+  switch (status) {
+    case 'completed':
+      return { label: 'OK', className: 'text-[#0E7490] dark:text-[#38BDF8]' };
+    case 'partial':
+      return { label: 'PARTIAL', className: 'text-[#9A3412] dark:text-[#FDBA74]' };
+    case 'unavailable':
+      return { label: 'UNAVAILABLE', className: 'text-[#9A3412] dark:text-[#FDBA74]' };
+    case 'insufficient_evidence':
+      return { label: 'INSUFFICIENT', className: 'text-[#9A3412] dark:text-[#FDBA74]' };
+    case 'failed':
+      return { label: 'FAILED', className: 'text-[#B91C1C] dark:text-[#FCA5A5]' };
+    case 'skipped':
+      return { label: 'SKIPPED', className: 'text-[#526A7E] dark:text-[#7E9AB3]' };
+    default:
+      return { label: String(status).toUpperCase(), className: 'text-[#526A7E] dark:text-[#7E9AB3]' };
+  }
+}
+
+function AgentCollaborationPanel({
+  collaboration,
+  executionSummary,
+}: {
+  collaboration: AgentCollaborationSummary;
+  executionSummary?: ExecutionSummary;
+}) {
+  const [open, setOpen] = useState(false);
+  const meta = COLLAB_STATUS_META[collaboration.status];
+  const ev = collaboration.evidence;
+
+  return (
+    <div className="mt-3 pt-3 border-t border-[#E3EAF0] dark:border-[#1A3449]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="inline-flex min-h-[36px] flex-wrap items-center gap-2 text-xs font-semibold text-[#0A5E7A] dark:text-[#38BDF8] hover:underline cursor-pointer text-left"
+      >
+        <Database className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>
+          Agent collaboration · {collaboration.agents.length} agent
+          {collaboration.agents.length === 1 ? '' : 's'}
+          {ev.usableLiveCount > 0 ? ` · ${ev.usableLiveCount} live` : ' · 0 live'}
+          {collaboration.conflicts.length > 0
+            ? ` · ${collaboration.conflicts.length} conflict${collaboration.conflicts.length === 1 ? '' : 's'}`
+            : ''}
+        </span>
+        <span className={`font-mono text-[11px] font-medium ${meta.className}`}>
+          {meta.label}
+        </span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
+          aria-hidden="true"
+        />
+      </button>
+
+      {open && (
+        <div className="mt-2.5 space-y-3 rounded-xl border border-[#E3EAF0] dark:border-[#162F44] bg-white dark:bg-[#06131F] p-3.5 text-xs">
+          {executionSummary && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-[#425B70] dark:text-[#96B0C6]">
+              <p>
+                <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Intent:</strong>{' '}
+                {executionSummary.intent}
+              </p>
+              <p className="font-mono text-[11px] tabular-nums">
+                Run {collaboration.orchestrationId} · {(executionSummary.totalDurationMs / 1000).toFixed(2)}s
+              </p>
+              {executionSummary.requestedLocation && (
+                <p>
+                  <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Location:</strong>{' '}
+                  {executionSummary.requestedLocation}
+                </p>
+              )}
+              {executionSummary.timeWindow && (
+                <p>
+                  <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Window:</strong>{' '}
+                  {executionSummary.timeWindow}
+                </p>
+              )}
+              {executionSummary.missionPurpose && (
+                <p>
+                  <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Purpose:</strong>{' '}
+                  {executionSummary.missionPurpose}
+                </p>
+              )}
+              {executionSummary.vesselContext && (
+                <p>
+                  <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Vessel:</strong>{' '}
+                  {executionSummary.vesselContext}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-x-4 gap-y-1 border-y border-[#E3EAF0] dark:border-[#162F44] py-2 font-mono text-[11px] text-[#425B70] dark:text-[#96B0C6] tabular-nums">
+            <span>
+              Evidence: {ev.usableLiveCount} usable live · {ev.staleCount} stale ·{' '}
+              {ev.unavailableCount} unavail · {ev.failedCount} fail
+              {ev.skippedCount > 0 ? ` · ${ev.skippedCount} skip` : ''}
+              {ev.irrelevantCount > 0 ? ` · ${ev.irrelevantCount} meta` : ''}
+            </span>
+            {collaboration.followUpRequestsExecuted > 0 && (
+              <span>Follow-ups: {collaboration.followUpRequestsExecuted}</span>
+            )}
+            {collaboration.conflicts.length > 0 && (
+              <span className="text-[#9A3412] dark:text-[#FDBA74]">
+                Conflicts: {collaboration.conflicts.length} unresolved
+              </span>
+            )}
+            {collaboration.visualizationSpecs.length > 0 && (
+              <span>Visual specs: {collaboration.visualizationSpecs.length}</span>
+            )}
+            {executionSummary && (
+              <span>
+                Budget: {executionSummary.llmCallsUsed}/{executionSummary.maxLlmCalls} AI calls ·{' '}
+                {executionSummary.toolCallsUsed}/{executionSummary.maxToolCalls} tool calls
+                {executionSummary.replanCount > 0 ? ` · ${executionSummary.replanCount} replan` : ''}
+              </span>
+            )}
+          </div>
+
+          {collaboration.conflicts.length > 0 && (
+            <div className="rounded-lg border border-[#F5CBA7] dark:border-[#7C3A12] bg-[#FFF8F1] dark:bg-[#23140A] p-3 space-y-1.5">
+              <p className="font-bold text-[#9A3412] dark:text-[#FDBA74]">
+                Unresolved observation conflicts
+              </p>
+              {collaboration.conflicts.map((conflict) => (
+                <div key={conflict.id} className="text-[11px] text-[#7C2D12] dark:text-[#FED7AA]">
+                  <p className="font-semibold">
+                    {conflict.variable} ({conflict.unit}) · delta {conflict.delta} (threshold{' '}
+                    {conflict.threshold}) · {conflict.locationLabel}
+                  </p>
+                  <p className="mt-0.5 opacity-90">{conflict.note}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {collaboration.agents.length > 0 && (
+            <ul className="space-y-2">
+              {collaboration.agents.map((agent) => {
+                const badge = agentStatusBadge(agent.status);
+                return (
+                  <li
+                    key={`${agent.taskId}-${agent.agentId}`}
+                    className="rounded-lg border border-[#E3EAF0] dark:border-[#162F44] bg-[#F8FAFC] dark:bg-[#081927] px-3 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#0B1F33] dark:text-[#ECF3F8]">
+                        {agent.agentName}
+                        <span className="ml-2 font-mono text-[10px] font-normal text-[#526A7E] dark:text-[#7E9AB3]">
+                          wave {agent.wave}
+                          {agent.dependsOn.length > 0 ? ` · after ${agent.dependsOn.join(', ')}` : ''}
+                        </span>
+                      </span>
+                      <span className={`font-mono text-[11px] font-medium ${badge.className}`}>
+                        {badge.label}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[#425B70] dark:text-[#96B0C6]">{agent.summary}</p>
+                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-[#526A7E] dark:text-[#7E9AB3] tabular-nums">
+                      <span>{agent.durationMs} ms</span>
+                      {agent.toolsInvoked.length > 0 && (
+                        <span>Tools: {agent.toolsInvoked.join(', ')}</span>
+                      )}
+                      {agent.evidenceIdsProduced.length > 0 && (
+                        <span>Evidence: {agent.evidenceIdsProduced.length}</span>
+                      )}
+                    </div>
+                    {agent.uncertainty && (
+                      <p className="mt-1 text-[11px] text-[#526A7E] dark:text-[#7E9AB3]">
+                        Uncertainty: {agent.uncertainty}
+                      </p>
+                    )}
+                    {agent.limitations.length > 0 && (
+                      <p className="mt-0.5 text-[11px] text-[#526A7E] dark:text-[#7E9AB3]">
+                        Limits: {agent.limitations.join(' · ')}
+                      </p>
+                    )}
+                    {agent.error && (
+                      <p className="mt-1 text-[#B91C1C] dark:text-[#FCA5A5]">
+                        Error: {agent.error}
+                      </p>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {collaboration.notes.length > 0 && (
+            <div className="space-y-1 text-[11px] text-[#526A7E] dark:text-[#7E9AB3]">
+              {collaboration.notes.map((n, i) => (
+                <p key={i}>Note: {n}</p>
+              ))}
+            </div>
+          )}
+
+          <p className="text-[10px] text-[#6B8499] dark:text-[#63849F]">
+            Shows factual deterministic tool-backed agent runs and validated evidence only; no
+            simulated agent activity or hidden model reasoning is exposed.
+          </p>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function ExecutionSummaryPanel({ summary }: { summary: ExecutionSummary }) {
@@ -570,6 +815,7 @@ export function AssistantView({
           toolsUsed: payload.toolsUsed ?? [],
           sources: payload.sources ?? [],
           executionSummary: payload.executionSummary,
+          collaborationSummary: payload.collaborationSummary,
         },
       ]);
     } catch (err) {
@@ -714,7 +960,11 @@ export function AssistantView({
                 {' · '}Planner limits: {status.plannerLimits.maxTasks} tasks,{' '}
                 {status.plannerLimits.maxToolCalls} tool calls,{' '}
                 {status.plannerLimits.maxReplanRounds} replan,{' '}
-                {status.plannerLimits.maxLlmCalls} AI calls max.
+                {status.plannerLimits.maxLlmCalls} AI calls max
+                {status.agentCatalog && status.agentCatalog.length > 0
+                  ? ` · Registered agents: ${status.agentCatalog.length} deterministic (${status.agentCatalog.filter((a) => !a.capabilitiesAvailable).length} unavailable)`
+                  : ''}
+                .
               </p>
               <p className="md:col-span-2 text-[#526A7E] dark:text-[#7E9AB3]">
                 Supported languages: {status.supportedLanguages.join(' · ')}. Conversation history
@@ -855,7 +1105,12 @@ export function AssistantView({
                   ) : (
                     <>
                       <FormattedAssistantText text={msg.text} />
-                      {msg.executionSummary ? (
+                      {msg.collaborationSummary ? (
+                        <AgentCollaborationPanel
+                          collaboration={msg.collaborationSummary}
+                          executionSummary={msg.executionSummary}
+                        />
+                      ) : msg.executionSummary ? (
                         <ExecutionSummaryPanel summary={msg.executionSummary} />
                       ) : (
                         msg.toolsUsed &&
