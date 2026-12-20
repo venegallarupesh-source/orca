@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>ORCA – SAGAR | Not just data. Real decisions.</title>
+    <meta
+      name="description"
+      content="Mobile-first marine intelligence platform foundation built for Indian fishermen. Marine weather, ocean maps, mission planning, AI assistant, and safety advisories."
+    />
+    <meta property="og:title" content="ORCA – SAGAR | Not just data. Real decisions." />
+    <meta
+      property="og:description"
+      content="Mobile-first marine intelligence platform foundation built for Indian fishermen."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('orca-sagar-theme');
+          if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#F4F7F9] text-[#0B1F33] dark:bg-[#06131F] dark:text-[#ECF3F8] antialiased selection:bg-[#0A5E7A]/20 dark:selection:bg-[#38BDF8]/30">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

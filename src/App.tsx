@@ -1,0 +1,223 @@
+import { useEffect, useState } from 'react';
+import { DashboardView } from './components/DashboardView';
+import { Footer } from './components/Footer';
+import { Header } from './components/Header';
+import { HomeView } from './components/HomeView';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import {
+  AssistantView,
+  MarineWeatherView,
+  MissionPlanningView,
+  OceanMapsView,
+  SafetyAdvisoriesView,
+} from './components/ServiceViews';
+import { INDIAN_HARBOURS } from './data/platformContent';
+import type { AppView, PlannedTrip, ThemeMode, UnitSystem } from './types/navigation';
+
+const STORAGE_KEYS = {
+  theme: 'orca-sagar-theme',
+  harbour: 'orca-sagar-harbour',
+  units: 'orca-sagar-units',
+  checklist: 'orca-sagar-checklist',
+  trips: 'orca-sagar-trips',
+};
+
+function readInitialTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.theme);
+    if (saved === 'light' || saved === 'dark') return saved;
+    if (window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'light';
+}
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function App() {
+  const [currentView, setCurrentView] = useState<AppView>('home');
+  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [selectedHarbourId, setSelectedHarbourId] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.harbour);
+      if (saved && INDIAN_HARBOURS.some((h) => h.id === saved)) return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return 'kochi';
+  });
+  const [unitSystem, setUnitSystem] = useState<UnitSystem>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.units);
+      if (saved === 'metric' || saved === 'nautical') return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return 'nautical';
+  });
+  const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>(() =>
+    readJson<Record<string, boolean>>(STORAGE_KEYS.checklist, {})
+  );
+  const [trips, setTrips] = useState<PlannedTrip[]>(() =>
+    readJson<PlannedTrip[]>(STORAGE_KEYS.trips, [])
+  );
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem(STORAGE_KEYS.theme, theme);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.harbour, selectedHarbourId);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [selectedHarbourId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.units, unitSystem);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [unitSystem]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.checklist, JSON.stringify(checkedItems));
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [checkedItems]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.trips, JSON.stringify(trips));
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [trips]);
+
+  const handleNavigate = (view: AppView) => {
+    setCurrentView(view);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleToggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
+  const handleToggleChecklistItem = (id: string) => {
+    setCheckedItems((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handleResetChecklist = () => {
+    setCheckedItems({});
+  };
+
+  const handleAddTrip = (input: Omit<PlannedTrip, 'id' | 'createdAt'>) => {
+    const next: PlannedTrip = {
+      ...input,
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      createdAt: new Date().toISOString(),
+    };
+    setTrips((prev) => [next, ...prev]);
+  };
+
+  const handleDeleteTrip = (id: string) => {
+    setTrips((prev) => prev.filter((trip) => trip.id !== id));
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F4F7F9] text-[#0B1F33] dark:bg-[#06131F] dark:text-[#ECF3F8] transition-colors">
+      <Header
+        currentView={currentView}
+        onNavigate={handleNavigate}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+      />
+
+      <main className="flex-1">
+        {currentView === 'home' && (
+          <HomeView
+            onNavigate={handleNavigate}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+          />
+        )}
+
+        {currentView === 'dashboard' && (
+          <DashboardView
+            onNavigate={handleNavigate}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            selectedHarbourId={selectedHarbourId}
+            onSelectHarbour={setSelectedHarbourId}
+            unitSystem={unitSystem}
+            onChangeUnitSystem={setUnitSystem}
+            checkedItems={checkedItems}
+            onToggleChecklistItem={handleToggleChecklistItem}
+            onResetChecklist={handleResetChecklist}
+            tripCount={trips.length}
+          />
+        )}
+
+        {currentView === 'weather' && (
+          <MarineWeatherView
+            onNavigate={handleNavigate}
+            selectedHarbourId={selectedHarbourId}
+            onSelectHarbour={setSelectedHarbourId}
+            unitSystem={unitSystem}
+            onChangeUnitSystem={setUnitSystem}
+          />
+        )}
+
+        {currentView === 'maps' && <OceanMapsView onNavigate={handleNavigate} />}
+
+        {currentView === 'planning' && (
+          <MissionPlanningView
+            onNavigate={handleNavigate}
+            selectedHarbourId={selectedHarbourId}
+            trips={trips}
+            onAddTrip={handleAddTrip}
+            onDeleteTrip={handleDeleteTrip}
+          />
+        )}
+
+        {currentView === 'assistant' && <AssistantView onNavigate={handleNavigate} />}
+
+        {currentView === 'safety' && (
+          <SafetyAdvisoriesView
+            onNavigate={handleNavigate}
+            checkedItems={checkedItems}
+            onToggleChecklistItem={handleToggleChecklistItem}
+            onResetChecklist={handleResetChecklist}
+          />
+        )}
+      </main>
+
+      <Footer
+        onNavigate={handleNavigate}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+      />
+
+      <MobileBottomNav currentView={currentView} onNavigate={handleNavigate} />
+    </div>
+  );
+}

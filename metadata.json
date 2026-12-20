@@ -1,0 +1,6 @@
+{
+  "name": "ORCA – SAGAR",
+  "description": "Not just data. Real decisions. Mobile-first marine intelligence platform foundation for Indian fishermen.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
