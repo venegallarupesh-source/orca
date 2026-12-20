@@ -150,7 +150,7 @@ export function WeatherDataPanel({
             {gpsLoading ? 'Locating…' : 'Use GPS'}
           </button>
 
-          {location.kind === 'gps' && onUseHarbour && (
+          {(location.kind === 'gps' || location.kind === 'point') && onUseHarbour && (
             <button
               type="button"
               onClick={onUseHarbour}

@@ -18,6 +18,10 @@ export interface MarineWeatherController {
   clearGpsError: () => void;
 }
 
+function getLocationKey(latitude: number, longitude: number): string {
+  return `${latitude.toFixed(4)},${longitude.toFixed(4)}`;
+}
+
 export function useMarineWeather(
   location: ActiveLocation,
   onGpsResolved?: (coords: {
@@ -26,41 +30,44 @@ export function useMarineWeather(
     accuracyMeters: number | null;
   }) => void
 ): MarineWeatherController {
-  const [data, setData] = useState<MarineWeatherData | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Scope fetched data and errors strictly to their location key so a previous
+  // location's forecast can NEVER render under a newly selected location.
+  const [dataEntry, setDataEntry] = useState<{ key: string; data: MarineWeatherData } | null>(null);
+  const [errorEntry, setErrorEntry] = useState<{ key: string; message: string } | null>(null);
+  const [loadingKey, setLoadingKey] = useState<string | null>(null);
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [cooldownUntilByKey, setCooldownUntilByKey] = useState<Record<string, number>>({});
   const [, setTick] = useState(0);
 
   const abortRef = useRef<AbortController | null>(null);
-  const locKey = `${location.latitude.toFixed(3)},${location.longitude.toFixed(3)}`;
+  const locKey = getLocationKey(location.latitude, location.longitude);
 
   const runFetch = useCallback(
-    async (bypassCache: boolean) => {
+    async (bypassCache: boolean, targetLat: number, targetLon: number, targetKey: string) => {
       if (abortRef.current) {
         abortRef.current.abort();
       }
       const controller = new AbortController();
       abortRef.current = controller;
 
-      setLoading(true);
-      setError(null);
+      setLoadingKey(targetKey);
+      setErrorEntry((prev) => (prev?.key === targetKey ? null : prev));
 
       try {
         const result = await fetchMarineWeather({
-          latitude: location.latitude,
-          longitude: location.longitude,
+          latitude: targetLat,
+          longitude: targetLon,
           bypassCache,
           signal: controller.signal,
         });
         if (!controller.signal.aborted) {
-          setData(result);
+          setDataEntry({ key: targetKey, data: result });
+          setErrorEntry((prev) => (prev?.key === targetKey ? null : prev));
           if (bypassCache) {
             setCooldownUntilByKey((prev) => ({
               ...prev,
-              [locKey]: Date.now() + MANUAL_REFRESH_COOLDOWN_MS,
+              [targetKey]: Date.now() + MANUAL_REFRESH_COOLDOWN_MS,
             }));
           }
         }
@@ -69,29 +76,35 @@ export function useMarineWeather(
           return;
         }
         if (!controller.signal.aborted) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : 'Unable to load marine weather data right now.'
-          );
+          setErrorEntry({
+            key: targetKey,
+            message:
+              err instanceof Error
+                ? err.message
+                : 'Unable to load marine weather data right now.',
+          });
         }
       } finally {
         if (!controller.signal.aborted) {
-          setLoading(false);
+          setLoadingKey((prev) => (prev === targetKey ? null : prev));
         }
       }
     },
-    [location.latitude, location.longitude, locKey]
+    []
   );
 
   useEffect(() => {
-    void runFetch(false);
+    void runFetch(false, location.latitude, location.longitude, locKey);
     return () => {
       if (abortRef.current) {
         abortRef.current.abort();
       }
     };
-  }, [runFetch]);
+  }, [runFetch, location.latitude, location.longitude, locKey]);
+
+  const data = dataEntry?.key === locKey ? dataEntry.data : null;
+  const error = errorEntry?.key === locKey ? errorEntry.message : null;
+  const loading = loadingKey === locKey || (!data && !error);
 
   const cooldownUntil = cooldownUntilByKey[locKey] ?? 0;
   const remainingMs = Math.max(0, cooldownUntil - Date.now());
@@ -106,10 +119,10 @@ export function useMarineWeather(
   }, [remainingMs]);
 
   const refresh = useCallback(() => {
-    if (loading) return;
+    if (loadingKey === locKey) return;
     if ((cooldownUntilByKey[locKey] ?? 0) > Date.now()) return;
-    void runFetch(true);
-  }, [loading, cooldownUntilByKey, locKey, runFetch]);
+    void runFetch(true, location.latitude, location.longitude, locKey);
+  }, [loadingKey, locKey, cooldownUntilByKey, runFetch, location.latitude, location.longitude]);
 
   const activateGps = useCallback(async () => {
     setGpsLoading(true);

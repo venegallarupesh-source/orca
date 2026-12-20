@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
-  Layers,
   MessageSquareOff,
   Phone,
   RotateCcw,
@@ -13,9 +12,7 @@ import {
   EMERGENCY_CONTACTS,
   HARBOUR_SAFETY_IMAGE,
   INDIAN_HARBOURS,
-  MAP_LAYER_SPECS,
   MISSION_PLANNING_IMAGE,
-  OCEAN_MAPS_IMAGE,
   SAFETY_CHECKLIST_ITEMS,
   STATIC_REFERENCE_TOPICS,
 } from '../data/platformContent';
@@ -237,102 +234,6 @@ export function MarineWeatherView({
           </div>
         )}
       </section>
-    </div>
-  );
-}
-
-/* ---------------- OCEAN MAPS ---------------- */
-
-interface OceanMapsViewProps {
-  onNavigate: (view: AppView) => void;
-}
-
-export function OceanMapsView({ onNavigate }: OceanMapsViewProps) {
-  const [selectedLayerId, setSelectedLayerId] = useState(MAP_LAYER_SPECS[0].id);
-  const activeLayer =
-    MAP_LAYER_SPECS.find((l) => l.id === selectedLayerId) ?? MAP_LAYER_SPECS[0];
-
-  return (
-    <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
-      <BackBar onNavigate={onNavigate} />
-
-      <div className="mt-4 pb-8 border-b border-[#D8E2EA] dark:border-[#162F44]">
-        <p className="text-sm font-semibold text-[#0A5E7A] dark:text-[#38BDF8]">
-          02 · Ocean Maps
-        </p>
-        <h1 className="mt-1.5 font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#0B1F33] dark:text-[#ECF3F8]">
-          Chart &amp; layer workspace
-        </h1>
-        <p className="mt-2 max-w-2xl text-sm sm:text-base text-[#425B70] dark:text-[#96B0C6]">
-          Review planned maritime map overlays for Indian coastal waters. No live chart tiles or
-          satellite layers are rendered yet.
-        </p>
-      </div>
-
-      <div className="mt-8">
-        <ConnectionNotice
-          title="Interactive map service not connected"
-          description="This image below is a static visual placeholder only—not a navigable nautical chart. Do not use it for positioning, boundary clearance, or route navigation."
-        />
-      </div>
-
-      <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        <div className="lg:col-span-7 relative overflow-hidden rounded-2xl border border-[#D8E2EA] dark:border-[#1A3449] bg-[#061826] min-h-[320px]">
-          <ResilientImage
-            src={OCEAN_MAPS_IMAGE}
-            alt="Aerial ocean coastline reference image (interactive chart service not connected)"
-            className="h-full w-full"
-            aspectClassName="h-full w-full"
-          />
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#04101B]/92 via-[#04101B]/45 to-transparent"
-          />
-          <div className="absolute bottom-0 left-0 right-0 p-6 sm:p-8 text-white">
-            <p className="text-xs font-medium text-[#FBBF24]">
-              Static preview image · Not a live map
-            </p>
-            <h2 className="mt-1.5 font-display text-2xl font-bold">{activeLayer.title}</h2>
-            <p className="mt-2 max-w-xl text-sm leading-relaxed text-[#D8E6F2]">
-              {activeLayer.description}
-            </p>
-          </div>
-        </div>
-
-        <div className="lg:col-span-5 rounded-2xl border border-[#D8E2EA] dark:border-[#1A3449] bg-white dark:bg-[#0B1E2E] p-6">
-          <h2 className="flex items-center gap-2 font-display text-lg font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
-            <Layers className="h-5 w-5 text-[#0A5E7A] dark:text-[#38BDF8]" aria-hidden="true" />
-            Planned map overlays
-          </h2>
-          <p className="mt-1 text-xs text-[#526A7E] dark:text-[#8CA8C0]">
-            Select any layer to inspect its intended purpose.
-          </p>
-
-          <div className="mt-5 flex flex-col divide-y divide-[#E6EDF3] dark:divide-[#162F44]">
-            {MAP_LAYER_SPECS.map((layer) => {
-              const selected = layer.id === selectedLayerId;
-              return (
-                <button
-                  key={layer.id}
-                  type="button"
-                  onClick={() => setSelectedLayerId(layer.id)}
-                  aria-pressed={selected}
-                  className={`flex min-h-[58px] w-full items-center justify-between gap-3 py-3.5 text-left transition-colors cursor-pointer ${
-                    selected
-                      ? 'text-[#0A5E7A] dark:text-[#38BDF8]'
-                      : 'text-[#0B1F33] dark:text-[#ECF3F8] hover:text-[#0A5E7A] dark:hover:text-[#38BDF8]'
-                  }`}
-                >
-                  <span className="text-sm sm:text-base font-semibold">{layer.title}</span>
-                  <span className="text-xs font-medium text-[#B45309] dark:text-[#FBBF24] shrink-0">
-                    {layer.status}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

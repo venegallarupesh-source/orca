@@ -35,8 +35,8 @@ export const PLATFORM_MODULES: ModuleCardDef[] = [
     title: 'Ocean Maps',
     shortLabel: 'Ocean Maps',
     summary:
-      'Dedicated spatial workspace planned for bathymetry contours, maritime boundaries, harbour approaches, and ocean advisory overlays.',
-    connectionStatus: 'Map layer service not connected',
+      'Interactive Leaflet map of India’s coastline with harbour markers, tap-to-inspect forecast popups, and GPS lookup using OpenStreetMap base tiles.',
+    connectionStatus: 'Connected · Prototype OSM map (non-navigational)',
     imageUrl: OCEAN_MAPS_IMAGE,
     imageAlt: 'Aerial view of deep indigo ocean transitioning to coastal turquoise shallows',
     ctaLabel: 'Open Ocean Maps',

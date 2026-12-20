@@ -57,3 +57,71 @@
 .ocean-fallback-surface {
   background: linear-gradient(135deg, #0b263b 0%, #0f3b54 52%, #071928 100%);
 }
+
+/* Scoped Leaflet theme integration for light and dark modes */
+.orca-leaflet-map {
+  font-family: var(--font-sans);
+  z-index: 1;
+}
+
+.orca-leaflet-map .leaflet-control-zoom a {
+  width: 40px;
+  height: 40px;
+  line-height: 38px;
+  font-size: 20px;
+  color: #0b1f33;
+  background-color: #ffffff;
+  border-color: #cbd8e3;
+}
+
+.dark .orca-leaflet-map .leaflet-control-zoom a {
+  color: #ecf3f8;
+  background-color: #0b1e2e;
+  border-color: #24445e;
+}
+
+.orca-leaflet-map .leaflet-popup-content-wrapper {
+  border-radius: 14px;
+  background-color: #ffffff;
+  color: #0b1f33;
+  box-shadow: 0 10px 28px rgba(6, 19, 31, 0.22);
+}
+
+.dark .orca-leaflet-map .leaflet-popup-content-wrapper {
+  background-color: #0b1e2e;
+  color: #ecf3f8;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+.orca-leaflet-map .leaflet-popup-tip {
+  background-color: #ffffff;
+}
+
+.dark .orca-leaflet-map .leaflet-popup-tip {
+  background-color: #0b1e2e;
+}
+
+.orca-leaflet-map .leaflet-popup-content {
+  margin: 14px 16px;
+}
+
+.orca-leaflet-map .leaflet-control-attribution {
+  font-size: 11px;
+  background-color: rgba(255, 255, 255, 0.88);
+  color: #3a5166;
+}
+
+.dark .orca-leaflet-map .leaflet-control-attribution {
+  background-color: rgba(6, 19, 31, 0.86);
+  color: #a9c0d4;
+}
+
+.dark .orca-leaflet-map .leaflet-control-attribution a {
+  color: #7dd3fc;
+}
+
+.orca-harbour-marker,
+.orca-selected-marker {
+  background: transparent;
+  border: 0;
+}

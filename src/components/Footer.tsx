@@ -34,9 +34,10 @@ export function Footer({ onNavigate, theme, onToggleTheme }: FooterProps) {
               Not just data. Real decisions.
             </p>
             <p className="mt-4 max-w-md text-sm leading-relaxed text-[#425B70] dark:text-[#96B0C6]">
-              Built for Indian coastal fishing communities across the Arabian Sea, Bay of Bengal,
-              and Andaman Sea. Marine weather uses Open-Meteo (non-commercial tier with
-              attribution). Ocean maps, routing, safety alerts, and AI remain unconnected.
+              Non-commercial prototype built for Indian coastal fishing communities across the
+              Arabian Sea, Bay of Bengal, and Andaman Sea. Weather uses Open-Meteo and maps use
+              OpenStreetMap prototype tiles (not for navigation). Routing, safety alerts, and AI
+              remain unconnected.
             </p>
             <div className="mt-6">
               <ThemeToggle theme={theme} onToggle={onToggleTheme} />
@@ -94,7 +95,7 @@ export function Footer({ onNavigate, theme, onToggleTheme }: FooterProps) {
 
         <div className="mt-12 pt-6 border-t border-[#E3EAF0] dark:border-[#162F44] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-[#567085] dark:text-[#7E9AB3]">
           <p>© {new Date().getFullYear()} ORCA – SAGAR. Marine intelligence foundation.</p>
-          <p>Weather: Open-Meteo (non-commercial tier) · Maps, alerts &amp; AI not connected · Local storage only</p>
+          <p>Non-commercial prototype · Open-Meteo &amp; © OpenStreetMap contributors · Not a navigational chart</p>
         </div>
       </div>
     </footer>

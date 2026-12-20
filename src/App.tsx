@@ -4,11 +4,11 @@ import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { HomeView } from './components/HomeView';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { OceanMapsView } from './components/OceanMapsView';
 import {
   AssistantView,
   MarineWeatherView,
   MissionPlanningView,
-  OceanMapsView,
   SafetyAdvisoriesView,
 } from './components/ServiceViews';
 import { INDIAN_HARBOURS } from './data/platformContent';
@@ -67,6 +67,10 @@ export default function App() {
     longitude: number;
     accuracyMeters: number | null;
   } | null>(null);
+  const [mapPoint, setMapPoint] = useState<{
+    latitude: number;
+    longitude: number;
+  } | null>(null);
   const [unitSystem, setUnitSystem] = useState<UnitSystem>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.units);
@@ -84,6 +88,15 @@ export default function App() {
   );
 
   const activeLocation: ActiveLocation = useMemo(() => {
+    if (mapPoint) {
+      return {
+        kind: 'point',
+        label: 'Selected map point',
+        subtitle: 'Custom ocean coordinate',
+        latitude: mapPoint.latitude,
+        longitude: mapPoint.longitude,
+      };
+    }
     if (gpsLocation) {
       return {
         kind: 'gps',
@@ -107,10 +120,11 @@ export default function App() {
       latitude: harbour.latitude,
       longitude: harbour.longitude,
     };
-  }, [gpsLocation, selectedHarbourId]);
+  }, [mapPoint, gpsLocation, selectedHarbourId]);
 
   const handleGpsResolved = useCallback(
     (coords: { latitude: number; longitude: number; accuracyMeters: number | null }) => {
+      setMapPoint(null);
       setGpsLocation(coords);
     },
     []
@@ -120,11 +134,19 @@ export default function App() {
 
   const handleSelectHarbour = (id: string) => {
     setSelectedHarbourId(id);
+    setMapPoint(null);
     setGpsLocation(null);
     weather.clearGpsError();
   };
 
+  const handleSelectMapPoint = (latitude: number, longitude: number) => {
+    setGpsLocation(null);
+    setMapPoint({ latitude, longitude });
+    weather.clearGpsError();
+  };
+
   const handleUseHarbour = () => {
+    setMapPoint(null);
     setGpsLocation(null);
     weather.clearGpsError();
   };
@@ -265,7 +287,24 @@ export default function App() {
           />
         )}
 
-        {currentView === 'maps' && <OceanMapsView onNavigate={handleNavigate} />}
+        {currentView === 'maps' && (
+          <OceanMapsView
+            onNavigate={handleNavigate}
+            selectedHarbourId={selectedHarbourId}
+            onSelectHarbour={handleSelectHarbour}
+            activeLocation={activeLocation}
+            onSelectMapPoint={handleSelectMapPoint}
+            onUseGps={() => void weather.activateGps()}
+            weatherData={weather.data}
+            weatherLoading={weather.loading}
+            weatherError={weather.error}
+            weatherCooldown={weather.cooldownSeconds}
+            gpsLoading={weather.gpsLoading}
+            gpsError={weather.gpsError}
+            onRefreshWeather={weather.refresh}
+            unitSystem={unitSystem}
+          />
+        )}
 
         {currentView === 'planning' && (
           <MissionPlanningView

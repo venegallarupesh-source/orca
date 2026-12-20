@@ -36,6 +36,13 @@ export type ActiveLocation =
       latitude: number;
       longitude: number;
       accuracyMeters: number | null;
+    }
+  | {
+      kind: 'point';
+      label: string;
+      subtitle: string;
+      latitude: number;
+      longitude: number;
     };
 
 export interface HourlyForecastPoint {

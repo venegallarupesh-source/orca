@@ -52,7 +52,7 @@ const QUICK_MODULES: Array<{
   Icon: typeof CloudRain;
 }> = [
   { id: 'weather', title: 'Marine Weather', status: 'Live Open-Meteo feed', Icon: CloudRain },
-  { id: 'maps', title: 'Ocean Maps', status: 'Not connected', Icon: Map },
+  { id: 'maps', title: 'Ocean Maps', status: 'Interactive OSM map', Icon: Map },
   { id: 'planning', title: 'Mission Planning', status: 'Local log active', Icon: Compass },
   { id: 'assistant', title: 'AI Assistant', status: 'Not connected', Icon: MessageSquare },
   { id: 'safety', title: 'Safety Advisories', status: 'Helplines & checklist', Icon: ShieldAlert },
@@ -127,8 +127,8 @@ export function DashboardView({
       {/* Honest Data Connection Notice */}
       <div className="mt-8">
         <ConnectionNotice
-          title="Other marine modules remain unconnected"
-          description="Marine Weather is now connected to Open-Meteo (non-commercial tier). Ocean Maps, automated routing, live cyclone warnings, and the AI Assistant are not connected yet."
+          title="Non-commercial prototype · Remaining modules pending"
+          description="Marine Weather uses Open-Meteo (non-commercial tier) and Ocean Maps uses OpenStreetMap prototype tiles (not for navigation). Automated routing, live cyclone warnings, and the AI Assistant are not connected yet."
         />
       </div>
 
