@@ -124,8 +124,11 @@ export interface PlannedTrip {
   id: string;
   vesselName: string;
   harbourId: string;
+  destinationHarbourId?: string;
+  missionPurpose?: string;
   departureDate: string;
   departureTime: string;
+  expectedReturnTime?: string;
   crewCount: string;
   notes: string;
   createdAt: string;

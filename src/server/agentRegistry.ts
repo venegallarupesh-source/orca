@@ -15,6 +15,8 @@ import {
   haversineKm,
   parseMissionTimeWindow,
 } from './spatialTemporalEngine';
+import type { MissionContext, VesselDigitalProfile } from '../types/vesselRisk';
+import { assessVesselMissionRisk } from './vesselRiskEngine';
 
 export type AgentToolRunner = (
   tool: PlannerAllowedTool,
@@ -36,6 +38,8 @@ export interface AgentExecutionContext {
   missionLabel?: string | null;
   missionCoordinates?: { latitude: number; longitude: number } | null;
   requestedTimeWindow?: string | null;
+  vesselProfile?: VesselDigitalProfile | null;
+  missionContext?: MissionContext | null;
 }
 
 export interface MarineAgentDefinition {
@@ -649,73 +653,32 @@ const riskAssessmentAgent: MarineAgentDefinition = {
       missionCoordinates: ctx.missionCoordinates,
       requestedTimeWindow: ctx.requestedTimeWindow,
     });
-    const breakdown = ctx.workspace.countEvidenceBreakdown({
-      missionWindow: correlation.mission,
+    const assessment = assessVesselMissionRisk({
+      vessel: ctx.vesselProfile ?? null,
+      mission: ctx.missionContext ?? null,
+      correlationReport: correlation,
     });
-    const conflicts = correlation.conflicts;
 
-    // Strict gate: never generate risk-related recommendations from missing/insufficient evidence
-    if (breakdown.usableLiveCount === 0) {
-      return {
-        ...makeBaseResult(this, ctx, startedAt, t0),
-        status: 'insufficient_evidence',
-        output: {
-          assessmentStatus: 'insufficient_evidence',
-          safetyClearanceIssued: false,
-          usableLiveEvidenceCount: 0,
-          unresolvedConflicts: conflicts.length,
-        },
-        summary: 'No risk assessment generated: zero usable live marine evidence records available.',
-        evidenceIdsProduced: [],
-        uncertainty: 'Cannot assess sea state without fresh, aligned verified observations/forecasts.',
-        limitations: [
-          'Validated vessel-specific risk models are not connected.',
-          'Always verify official IMD/INCOIS bulletins and Coast Guard (1554 / VHF Ch 16).',
-        ],
-      };
-    }
-
-    const usable = ctx.workspace.getUsableLiveEvidence({ missionWindow: correlation.mission });
-    const factors: string[] = [];
-    for (const r of usable) {
-      if (typeof r.observations.windSpeedKn === 'number') {
-        factors.push(`Model surface wind: ${r.observations.windSpeedKn} kn`);
-      }
-      if (typeof r.observations.waveHeightM === 'number') {
-        factors.push(`Model wave height: ${r.observations.waveHeightM} m`);
-      }
-      if (typeof r.observations.wavePeriodS === 'number') {
-        factors.push(`Model wave period: ${r.observations.wavePeriodS} s`);
-      }
-      if (typeof r.observations.oceanCurrentSpeedKmh === 'number') {
-        factors.push(`Model current speed: ${r.observations.oceanCurrentSpeedKmh} km/h`);
-      }
-    }
-
-    const hasCriticalConflict = conflicts.length > 0;
-    const status = hasCriticalConflict ? 'insufficient_evidence' : 'partial';
+    const mappedStatus: AgentExecutionResult['status'] =
+      assessment.status === 'insufficient_evidence' ? 'insufficient_evidence' : 'partial';
 
     return {
       ...makeBaseResult(this, ctx, startedAt, t0),
-      status,
+      status: mappedStatus,
       output: {
-        assessmentStatus: hasCriticalConflict ? 'conflicting_evidence' : 'observations_only_no_clearance',
+        assessmentStatus: assessment.status,
         safetyClearanceIssued: false,
         validatedVesselRiskModelConnected: false,
         corroborationMode: correlation.corroborationMode,
-        observedFactors: factors,
-        missingOfficialFeeds: ['IMD live storm/cyclone warnings', 'Harbour signal flags', 'Validated vessel stability/risk model'],
-        unresolvedConflicts: conflicts.map((c) => c.note),
+        hazardsCount: assessment.hazards.length,
+        missingEvidence: assessment.missingEvidence,
+        unresolvedConflicts: assessment.conflictingEvidence,
+        riskAssessment: assessment,
       },
-      summary: hasCriticalConflict
-        ? `Paused risk notes due to ${conflicts.length} unresolved observation conflict(s). No safety clearance issued.`
-        : `Summarized ${factors.length} neutral model factor(s) (${correlation.corroborationMode.replace(/_/g, ' ')}). No vessel risk rating or offshore safety clearance issued.`,
+      summary: `${assessment.status.replace(/_/g, ' ').toUpperCase()}: ${assessment.statusSummary}`,
       evidenceIdsProduced: [],
-      uncertainty: 'No validated vessel-type risk model or live cyclone warning feed connected.',
-      limitations: [
-        'NEVER issues offshore safety clearance.',
-        'Confirm official IMD/INCOIS bulletins and harbour guidance before sailing.',
-      ],
+      uncertainty: 'Unvalidated research prototype; requires qualified marine expert review.',
+      limitations: assessment.limitations,
     };
   },
 };

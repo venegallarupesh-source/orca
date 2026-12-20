@@ -24,12 +24,20 @@ import type {
   UnitSystem,
 } from './types/navigation';
 
+import type {
+  MissionContext,
+  VesselDigitalProfile,
+} from './types/vesselRisk';
+import { EMPTY_VESSEL_PROFILE } from './types/vesselRisk';
+
 const STORAGE_KEYS = {
   theme: 'orca-sagar-theme',
   harbour: 'orca-sagar-harbour',
   units: 'orca-sagar-units',
   checklist: 'orca-sagar-checklist',
   trips: 'orca-sagar-trips',
+  vesselProfile: 'orca-sagar-vessel-profile',
+  missionContext: 'orca-sagar-mission-context',
 };
 
 function readInitialTheme(): ThemeMode {
@@ -89,6 +97,49 @@ export default function App() {
   const [trips, setTrips] = useState<PlannedTrip[]>(() =>
     readJson<PlannedTrip[]>(STORAGE_KEYS.trips, [])
   );
+  const [vesselProfile, setVesselProfile] = useState<VesselDigitalProfile>(() => {
+    const saved = readJson<Partial<VesselDigitalProfile> | null>(
+      STORAGE_KEYS.vesselProfile,
+      null
+    );
+    if (!saved || typeof saved !== 'object') return EMPTY_VESSEL_PROFILE;
+    return {
+      ...EMPTY_VESSEL_PROFILE,
+      ...saved,
+      communicationEquipment: Array.isArray(saved.communicationEquipment)
+        ? saved.communicationEquipment
+        : [],
+      navigationEquipment: Array.isArray(saved.navigationEquipment)
+        ? saved.navigationEquipment
+        : [],
+      safetyEquipment: Array.isArray(saved.safetyEquipment) ? saved.safetyEquipment : [],
+      documentedLimits: {
+        ...EMPTY_VESSEL_PROFILE.documentedLimits,
+        ...(saved.documentedLimits ?? {}),
+      },
+    };
+  });
+  const [missionContext, setMissionContext] = useState<MissionContext>(() => {
+    const saved = readJson<MissionContext | null>(STORAGE_KEYS.missionContext, null);
+    if (saved && saved.departure && typeof saved.departure.latitude === 'number') {
+      return saved;
+    }
+    const defaultHarbour =
+      INDIAN_HARBOURS.find((h) => h.id === 'kochi') ?? INDIAN_HARBOURS[0];
+    return {
+      departure: {
+        harbourId: defaultHarbour.id,
+        label: defaultHarbour.name,
+        latitude: defaultHarbour.latitude,
+        longitude: defaultHarbour.longitude,
+      },
+      destination: null,
+      missionPurpose: '',
+      departureTimeIso: null,
+      expectedReturnTimeIso: null,
+      notes: '',
+    };
+  });
 
   const activeLocation: ActiveLocation = useMemo(() => {
     if (mapPoint) {
@@ -196,6 +247,22 @@ export default function App() {
       // Ignore storage access errors
     }
   }, [trips]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.vesselProfile, JSON.stringify(vesselProfile));
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [vesselProfile]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.missionContext, JSON.stringify(missionContext));
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [missionContext]);
 
   const handleNavigate = (view: AppView) => {
     setCurrentView(view);
@@ -346,6 +413,10 @@ export default function App() {
             trips={trips}
             onAddTrip={handleAddTrip}
             onDeleteTrip={handleDeleteTrip}
+            vesselProfile={vesselProfile}
+            onChangeVesselProfile={setVesselProfile}
+            missionContext={missionContext}
+            onChangeMissionContext={setMissionContext}
           />
         )}
 
@@ -354,6 +425,8 @@ export default function App() {
             onNavigate={handleNavigate}
             activeLocation={activeLocation}
             unitSystem={unitSystem}
+            vesselProfile={vesselProfile}
+            missionContext={missionContext}
           />
         )}
 

@@ -28,6 +28,13 @@ import type {
   ExecutionSummary,
 } from '../types/assistant';
 import type { ActiveLocation, AppView, UnitSystem } from '../types/navigation';
+import type {
+  MissionContext,
+  RiskDecisionStatus,
+  VesselDigitalProfile,
+  VesselRiskAssessment,
+} from '../types/vesselRisk';
+import { VESSEL_CATEGORY_LABELS } from '../types/vesselRisk';
 import { ConnectionNotice } from './ConnectionNotice';
 
 const HISTORY_STORAGE_KEY = 'orca-sagar-assistant-history';
@@ -865,16 +872,117 @@ function ExecutionSummaryPanel({ summary }: { summary: ExecutionSummary }) {
   );
 }
 
+const RISK_STATUS_LABEL_CLASS: Record<RiskDecisionStatus, { label: string; className: string }> = {
+  insufficient_evidence: {
+    label: 'INSUFFICIENT EVIDENCE',
+    className: 'text-[#425B70] dark:text-[#A9C0D4]',
+  },
+  hazard_identified: {
+    label: 'HAZARD IDENTIFIED',
+    className: 'text-[#9A3412] dark:text-[#FDBA74]',
+  },
+  official_warning_identified: {
+    label: 'OFFICIAL WARNING IDENTIFIED',
+    className: 'text-[#B91C1C] dark:text-[#FCA5A5]',
+  },
+  operational_limit_exceeded: {
+    label: 'OPERATIONAL LIMIT EXCEEDED',
+    className: 'text-[#B91C1C] dark:text-[#FCA5A5]',
+  },
+  expert_review_required: {
+    label: 'EXPERT REVIEW REQUIRED',
+    className: 'text-[#9A3412] dark:text-[#FDBA74]',
+  },
+};
+
+function VesselRiskAssessmentPanel({ assessment }: { assessment: VesselRiskAssessment }) {
+  const [open, setOpen] = useState(false);
+  const meta = RISK_STATUS_LABEL_CLASS[assessment.status];
+
+  return (
+    <div className="mt-2.5 pt-2.5 border-t border-[#E3EAF0] dark:border-[#1A3449]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="inline-flex min-h-[36px] flex-wrap items-center gap-2 text-xs font-semibold text-[#0A5E7A] dark:text-[#38BDF8] hover:underline cursor-pointer text-left"
+      >
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>
+          Vessel risk assessment · {assessment.hazards.length} hazard
+          {assessment.hazards.length === 1 ? '' : 's'}
+        </span>
+        <span className={`font-mono text-[11px] font-medium ${meta.className}`}>{meta.label}</span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
+          aria-hidden="true"
+        />
+      </button>
+
+      {open && (
+        <div className="mt-2.5 space-y-2.5 rounded-xl border border-[#E3EAF0] dark:border-[#162F44] bg-white dark:bg-[#06131F] p-3.5 text-xs">
+          <p className="font-semibold text-[#9A3412] dark:text-[#FDBA74]">
+            Unvalidated research prototype · Safety clearance: NOT ISSUED
+          </p>
+          <p className="text-[#3A5166] dark:text-[#B5CBDD]">{assessment.statusSummary}</p>
+          {assessment.hazards.length > 0 && (
+            <ul className="space-y-1.5">
+              {assessment.hazards.map((h) => (
+                <li
+                  key={h.id}
+                  className="rounded-lg border border-[#E3EAF0] dark:border-[#162F44] bg-[#F8FAFC] dark:bg-[#081927] px-3 py-2"
+                >
+                  <p className="font-semibold text-[#0B1F33] dark:text-[#ECF3F8]">{h.title}</p>
+                  <p className="mt-0.5 text-[11px] text-[#425B70] dark:text-[#96B0C6]">{h.detail}</p>
+                  <p className="mt-0.5 font-mono text-[10px] text-[#526A7E] dark:text-[#7E9AB3]">
+                    {h.source}
+                    {h.displayTimeIst ? ` · IST: ${h.displayTimeIst}` : ''}
+                    {h.citation ? ` · ${h.citation}` : ''}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+          {assessment.missingEvidence.length > 0 && (
+            <div className="text-[11px] text-[#526A7E] dark:text-[#7E9AB3]">
+              <p className="font-bold text-[#0B1F33] dark:text-[#ECF3F8]">Missing evidence</p>
+              <ul className="mt-0.5 list-disc pl-4 space-y-0.5">
+                {assessment.missingEvidence.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {assessment.recommendedPrecautions.length > 0 && (
+            <div className="text-[11px] text-[#425B70] dark:text-[#96B0C6]">
+              <p className="font-bold text-[#0B1F33] dark:text-[#ECF3F8]">Precautions</p>
+              <ul className="mt-0.5 list-disc pl-4 space-y-0.5">
+                {assessment.recommendedPrecautions.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface AssistantViewProps {
   onNavigate: (view: AppView) => void;
   activeLocation: ActiveLocation;
   unitSystem: UnitSystem;
+  vesselProfile?: VesselDigitalProfile;
+  missionContext?: MissionContext;
 }
 
 export function AssistantView({
   onNavigate,
   activeLocation,
   unitSystem,
+  vesselProfile,
+  missionContext,
 }: AssistantViewProps) {
   const [messages, setMessages] = useState<AssistantMessage[]>(readStoredMessages);
   const [input, setInput] = useState('');
@@ -1040,6 +1148,8 @@ export function AssistantView({
             longitude: activeLocation.longitude,
             unitSystem,
             vesselContext: vesselContext.trim() || undefined,
+            vesselProfile,
+            missionContext,
           },
         }),
       });
@@ -1078,6 +1188,7 @@ export function AssistantView({
           collaborationSummary: payload.collaborationSummary,
           correlationReport:
             payload.correlationReport ?? payload.collaborationSummary?.correlationReport,
+          riskAssessment: payload.riskAssessment,
         },
       ]);
     } catch (err) {
@@ -1251,6 +1362,16 @@ export function AssistantView({
             {formatCoordinates(activeLocation.latitude, activeLocation.longitude)} ·{' '}
             {unitSystem === 'nautical' ? 'Nautical (kn)' : 'Metric (km/h)'}
           </p>
+          {(vesselProfile && (vesselProfile.name.trim() || vesselProfile.category !== 'unspecified')) ||
+          missionContext?.missionPurpose?.trim() ? (
+            <p className="mt-1 text-[11px] text-[#0A5E7A] dark:text-[#38BDF8] truncate">
+              Synced profile:{' '}
+              {vesselProfile?.name.trim() ||
+                (vesselProfile ? VESSEL_CATEGORY_LABELS[vesselProfile.category] : 'No vessel')}
+              {missionContext?.destination ? ` → ${missionContext.destination.label}` : ''}
+              {missionContext?.missionPurpose?.trim() ? ` · ${missionContext.missionPurpose.trim()}` : ''}
+            </p>
+          ) : null}
         </div>
 
         <div className="md:col-span-4">
@@ -1390,6 +1511,9 @@ export function AssistantView({
                               msg.collaborationSummary?.correlationReport)!
                           }
                         />
+                      )}
+                      {msg.riskAssessment && (
+                        <VesselRiskAssessmentPanel assessment={msg.riskAssessment} />
                       )}
                       {msg.sources && msg.sources.length > 0 && (
                         <p className="mt-2.5 text-[11px] text-[#526A7E] dark:text-[#7E9AB3]">

@@ -1242,6 +1242,545 @@ var EvidenceWorkspace = class {
   }
 };
 
+// src/server/vesselRiskEngine.ts
+var PROTOTYPE_RISK_NOTICE = "Unvalidated research prototype: vessel-specific risk assessments are NOT certified by marine surveyors or regulatory authorities and must be reviewed by qualified maritime experts before operational use.";
+var VALIDATION_REQUIREMENTS = [
+  "Independent validation of vessel-specific operational envelopes by qualified naval architects or MMD/IRS surveyors.",
+  "Integration of authorized live IMD cyclone, squall, and rough-sea warning feeds and port signal status.",
+  "Integration of live visibility, harbour bar depth/wave-breaking, and official LAT tide tables.",
+  "Multi-agency cross-validation beyond single-provider Open-Meteo model forecasts."
+];
+function hasAnyDocumentedLimit(vessel) {
+  const l = vessel.documentedLimits;
+  return l.maxWindSpeedKn !== null || l.maxWaveHeightM !== null || l.minWavePeriodS !== null || l.maxCurrentSpeedKmh !== null || l.maxDurationHours !== null || l.maxDistanceOffshoreNm !== null;
+}
+function getPlannedDurationHours(mission) {
+  if (!mission) {
+    return { depUtc: null, retUtc: null, durationHours: null, invalidOrder: false };
+  }
+  const depUtc = parseTimestampToUtc(mission.departureTimeIso, "Asia/Kolkata");
+  const retUtc = parseTimestampToUtc(mission.expectedReturnTimeIso, "Asia/Kolkata");
+  if (!depUtc || !retUtc) {
+    return { depUtc, retUtc, durationHours: null, invalidOrder: false };
+  }
+  const diffMs = Date.parse(retUtc) - Date.parse(depUtc);
+  if (diffMs <= 0) {
+    return { depUtc, retUtc, durationHours: null, invalidOrder: true };
+  }
+  return {
+    depUtc,
+    retUtc,
+    durationHours: Number((diffMs / (60 * 60 * 1e3)).toFixed(2)),
+    invalidOrder: false
+  };
+}
+function buildMissionDigitalTwin(vessel, mission, correlationReport, nowMs = Date.now()) {
+  if (!vessel || !mission) return null;
+  const dur = getPlannedDurationHours(mission);
+  const dest = mission.destination;
+  const distKm = dest ? Number(
+    haversineKm(
+      mission.departure.latitude,
+      mission.departure.longitude,
+      dest.latitude,
+      dest.longitude
+    ).toFixed(2)
+  ) : null;
+  const brg = dest ? bearingDeg(
+    mission.departure.latitude,
+    mission.departure.longitude,
+    dest.latitude,
+    dest.longitude
+  ) : null;
+  return {
+    createdAtUtc: new Date(nowMs).toISOString(),
+    vesselSummary: {
+      name: vessel.name.trim() || "Unnamed vessel",
+      category: vessel.category,
+      lengthM: vessel.lengthM,
+      beamM: vessel.beamM,
+      draftM: vessel.draftM,
+      engineCapacityHp: vessel.engineCapacityHp,
+      crewSize: vessel.crewSize,
+      fuelCapacityL: vessel.fuelCapacityL,
+      hasDocumentedLimits: hasAnyDocumentedLimit(vessel),
+      limitSourceCitation: vessel.documentedLimits.limitSourceCitation.trim() || null
+    },
+    missionSummary: {
+      departureLabel: mission.departure.label,
+      departureCoordinates: {
+        latitude: mission.departure.latitude,
+        longitude: mission.departure.longitude
+      },
+      destinationLabel: dest ? dest.label : null,
+      destinationCoordinates: dest ? { latitude: dest.latitude, longitude: dest.longitude } : null,
+      straightLineDistanceKm: distKm,
+      straightLineDistanceNm: distKm !== null ? Number(kmToNm(distKm).toFixed(2)) : null,
+      bearingDeg: brg,
+      missionPurpose: mission.missionPurpose.trim() || "Not specified",
+      departureTimeUtc: dur.depUtc,
+      departureTimeIst: formatIstDisplay(dur.depUtc),
+      expectedReturnTimeUtc: dur.retUtc,
+      expectedReturnTimeIst: formatIstDisplay(dur.retUtc),
+      plannedDurationHours: dur.durationHours
+    },
+    environmentSnapshot: {
+      corroborationMode: correlationReport?.corroborationMode ?? "none",
+      independentSourceCount: correlationReport?.independentSourceCount ?? 0,
+      observationCount: correlationReport?.correlatedObservations.length ?? 0,
+      keyConditions: (correlationReport?.correlatedObservations ?? []).map((obs) => ({
+        label: obs.label,
+        value: obs.value,
+        unit: obs.unit,
+        source: obs.source,
+        temporal: obs.temporal
+      }))
+    }
+  };
+}
+function assessVesselMissionRisk({
+  vessel,
+  mission,
+  correlationReport,
+  officialWarnings = [],
+  nowMs = Date.now()
+}) {
+  const evaluatedAtUtc = new Date(nowMs).toISOString();
+  const evaluatedAtIst = formatIstDisplay(evaluatedAtUtc) ?? evaluatedAtUtc;
+  const hazards = [];
+  const missingEvidence = [];
+  const conflictingEvidence = [];
+  const recommendedPrecautions = [];
+  const limitations = [
+    PROTOTYPE_RISK_NOTICE,
+    "No universal vessel-category safety thresholds are assumed; only explicitly supplied, cited operational limits are evaluated.",
+    "Live visibility, harbour bar conditions, official port LAT tide tables, and IMD live cyclone/warning feeds are not connected."
+  ];
+  let hazardSeq = 0;
+  const pushHazard = (h) => {
+    hazardSeq += 1;
+    hazards.push({ ...h, id: `haz_${hazardSeq}` });
+  };
+  let hasOfficialWarning = false;
+  for (const w of officialWarnings) {
+    hasOfficialWarning = true;
+    pushHazard({
+      category: "weather_warning",
+      severity: "warning",
+      title: w.title,
+      detail: w.description,
+      observedValue: null,
+      thresholdValue: null,
+      unit: null,
+      source: w.source,
+      timestampUtc: w.issuedAtUtc,
+      displayTimeIst: formatIstDisplay(w.issuedAtUtc)
+    });
+  }
+  if (!hasOfficialWarning) {
+    missingEvidence.push("Live official IMD cyclone / rough-sea warning feed (not connected)");
+  }
+  const correlated = correlationReport?.correlatedObservations ?? [];
+  const supportingObservations = correlated.map((o) => ({
+    variable: o.canonicalVariable,
+    label: o.label,
+    value: o.value,
+    unit: o.unit,
+    source: o.source,
+    providerKey: o.providerKey,
+    timestampUtc: o.temporal.primaryTimeUtc,
+    displayTimeIst: o.temporal.displayTimeIst,
+    distanceFromMissionKm: o.distanceFromMissionKm,
+    corroborationStatus: o.corroborationStatus
+  }));
+  const seenSourceKeys = /* @__PURE__ */ new Set();
+  const dataSourcesAndTimestamps = [];
+  for (const o of correlated) {
+    const key = `${o.source}|${o.temporal.primaryTimeUtc ?? ""}`;
+    if (seenSourceKeys.has(key)) continue;
+    seenSourceKeys.add(key);
+    dataSourcesAndTimestamps.push({
+      source: o.source,
+      providerKey: o.providerKey,
+      primaryTimeUtc: o.temporal.primaryTimeUtc,
+      displayTimeIst: o.temporal.displayTimeIst,
+      retrievedAtUtc: o.temporal.retrievedAtUtc
+    });
+  }
+  const conflicts = correlationReport?.conflicts ?? [];
+  for (const c of conflicts) {
+    conflictingEvidence.push(c.note);
+    pushHazard({
+      category: "data_conflict",
+      severity: "caution",
+      title: `Unresolved conflict: ${c.variable}`,
+      detail: c.note,
+      observedValue: c.delta,
+      thresholdValue: c.threshold,
+      unit: c.unit,
+      source: c.records.map((r) => r.source).join(" vs "),
+      timestampUtc: c.records[0]?.observedAt ?? null,
+      displayTimeIst: c.records[0]?.displayTimeIst ?? null
+    });
+  }
+  const hasVesselProfile = Boolean(vessel && (vessel.category !== "unspecified" || vessel.name.trim()));
+  let limitsConfigured = false;
+  let limitsCited = false;
+  let hasLimitExceeded = false;
+  let needsExpertReview = false;
+  if (!vessel || !hasVesselProfile) {
+    missingEvidence.push("Vessel Digital Profile (vessel category/name and specifications not provided)");
+  } else {
+    if (vessel.lengthM === null) missingEvidence.push("Vessel length (m)");
+    if (vessel.engineCapacityHp === null && vessel.category !== "non_motorized") {
+      missingEvidence.push("Engine capacity (HP)");
+    }
+    if (vessel.crewSize === null) missingEvidence.push("Crew size");
+    if (vessel.fuelCapacityL === null && vessel.category !== "non_motorized") {
+      missingEvidence.push("Fuel capacity (L)");
+    }
+    limitsConfigured = hasAnyDocumentedLimit(vessel);
+    limitsCited = vessel.documentedLimits.limitSourceCitation.trim().length > 0;
+    if (!limitsConfigured) {
+      missingEvidence.push(
+        "Documented vessel operational limits (no universal category thresholds are assumed)"
+      );
+    } else if (!limitsCited) {
+      needsExpertReview = true;
+      missingEvidence.push(
+        "Source citation for vessel operational limits (unverified thresholds require expert review)"
+      );
+    }
+  }
+  const durationInfo = getPlannedDurationHours(mission);
+  if (!mission) {
+    missingEvidence.push("Mission context (departure, destination, purpose, and time window)");
+  } else {
+    if (durationInfo.invalidOrder) {
+      needsExpertReview = true;
+      pushHazard({
+        category: "mission_duration",
+        severity: "caution",
+        title: "Invalid mission time window",
+        detail: "Expected return time is earlier than or equal to departure time.",
+        observedValue: null,
+        thresholdValue: null,
+        unit: "h",
+        source: "Mission form input",
+        timestampUtc: durationInfo.depUtc,
+        displayTimeIst: formatIstDisplay(durationInfo.depUtc)
+      });
+    } else if (durationInfo.durationHours === null) {
+      missingEvidence.push("Expected departure and return timestamps for mission duration check");
+    } else if (vessel && vessel.documentedLimits.maxDurationHours !== null && durationInfo.durationHours > vessel.documentedLimits.maxDurationHours) {
+      if (limitsCited) {
+        hasLimitExceeded = true;
+      } else {
+        needsExpertReview = true;
+      }
+      pushHazard({
+        category: "mission_duration",
+        severity: limitsCited ? "exceedance" : "caution",
+        title: "Planned mission duration exceeds documented limit",
+        detail: `Planned duration (${durationInfo.durationHours} h) exceeds supplied limit (${vessel.documentedLimits.maxDurationHours} h).`,
+        observedValue: durationInfo.durationHours,
+        thresholdValue: vessel.documentedLimits.maxDurationHours,
+        unit: "h",
+        source: "Mission context vs Vessel Digital Profile",
+        timestampUtc: durationInfo.depUtc,
+        displayTimeIst: formatIstDisplay(durationInfo.depUtc),
+        citation: vessel.documentedLimits.limitSourceCitation.trim() || void 0
+      });
+    }
+  }
+  const findObs = (canonical) => correlated.find((o) => o.canonicalVariable === canonical);
+  const windObs = findObs("windSpeed");
+  const waveObs = findObs("waveHeight");
+  const periodObs = findObs("wavePeriod");
+  const currentObs = findObs("oceanCurrentSpeed");
+  const visibilityObs = findObs("visibility");
+  if (!correlationReport) {
+    missingEvidence.push("Fresh, mission-aligned live marine weather / ocean observations");
+  } else {
+    if (correlationReport.completeness.stale.length > 0) {
+      missingEvidence.push(
+        `Excluded stale observations: ${correlationReport.completeness.stale.join("; ")}`
+      );
+    }
+    if (correlationReport.completeness.misaligned.length > 0) {
+      missingEvidence.push(
+        `Excluded time-misaligned forecasts: ${correlationReport.completeness.misaligned.join("; ")}`
+      );
+    }
+    if (correlationReport.completeness.spatialMismatch.length > 0) {
+      missingEvidence.push(
+        `Excluded spatially distant records: ${correlationReport.completeness.spatialMismatch.join("; ")}`
+      );
+    }
+    if (correlated.length === 0) {
+      missingEvidence.push("Fresh, mission-aligned live marine weather / ocean observations");
+    } else {
+      if (!windObs) missingEvidence.push("Aligned wind speed observation/forecast");
+      if (!waveObs) missingEvidence.push("Aligned wave height observation/forecast");
+      if (!currentObs) missingEvidence.push("Aligned ocean current forecast");
+      if (!visibilityObs) {
+        missingEvidence.push("Live horizontal visibility data (not connected in free forecast feed)");
+        pushHazard({
+          category: "visibility",
+          severity: "unknown",
+          title: "Visibility data unavailable",
+          detail: "No live visibility observation is connected; visually verify fog/rain/squall visibility at harbour before sailing.",
+          observedValue: null,
+          thresholdValue: null,
+          unit: "km",
+          source: "ORCA \u2013 SAGAR feed audit",
+          timestampUtc: null,
+          displayTimeIst: null
+        });
+      }
+    }
+  }
+  if (vessel && limitsConfigured) {
+    const limits = vessel.documentedLimits;
+    const citation = limits.limitSourceCitation.trim() || void 0;
+    const sev = limitsCited ? "exceedance" : "caution";
+    const checkMax = (obs, limit, category, label) => {
+      if (!obs || limit === null) return;
+      if (obs.value > limit) {
+        if (limitsCited) {
+          hasLimitExceeded = true;
+        } else {
+          needsExpertReview = true;
+        }
+        pushHazard({
+          category,
+          severity: sev,
+          title: `${label} exceeds ${limitsCited ? "documented" : "uncited"} vessel limit`,
+          detail: `${label} is ${obs.value} ${obs.unit}, exceeding supplied limit of ${limit} ${obs.unit}${limitsCited ? ` (source: ${citation}).` : " (citation missing \u2014 requires expert verification)."}`,
+          observedValue: obs.value,
+          thresholdValue: limit,
+          unit: obs.unit,
+          source: obs.source,
+          timestampUtc: obs.temporal.primaryTimeUtc,
+          displayTimeIst: obs.temporal.displayTimeIst,
+          citation
+        });
+      }
+    };
+    checkMax(windObs, limits.maxWindSpeedKn, "wind", "Wind speed");
+    checkMax(waveObs, limits.maxWaveHeightM, "waves", "Wave height");
+    checkMax(currentObs, limits.maxCurrentSpeedKmh, "currents", "Ocean current speed");
+    if (periodObs && limits.minWavePeriodS !== null && periodObs.value < limits.minWavePeriodS) {
+      if (limitsCited) {
+        hasLimitExceeded = true;
+      } else {
+        needsExpertReview = true;
+      }
+      pushHazard({
+        category: "waves",
+        severity: sev,
+        title: `Wave period below ${limitsCited ? "documented" : "uncited"} vessel limit`,
+        detail: `Wave period is ${periodObs.value} ${periodObs.unit}, below supplied minimum of ${limits.minWavePeriodS} ${periodObs.unit} (shorter, steeper wave periods).`,
+        observedValue: periodObs.value,
+        thresholdValue: limits.minWavePeriodS,
+        unit: periodObs.unit,
+        source: periodObs.source,
+        timestampUtc: periodObs.temporal.primaryTimeUtc,
+        displayTimeIst: periodObs.temporal.displayTimeIst,
+        citation
+      });
+    }
+    if (mission?.destination && limits.maxDistanceOffshoreNm !== null) {
+      const distNm = Number(
+        kmToNm(
+          haversineKm(
+            mission.departure.latitude,
+            mission.departure.longitude,
+            mission.destination.latitude,
+            mission.destination.longitude
+          )
+        ).toFixed(2)
+      );
+      if (distNm > limits.maxDistanceOffshoreNm) {
+        if (limitsCited) {
+          hasLimitExceeded = true;
+        } else {
+          needsExpertReview = true;
+        }
+        pushHazard({
+          category: "equipment_limitation",
+          severity: sev,
+          title: "Straight-line mission leg exceeds documented distance limit",
+          detail: `Straight-line distance (${distNm} nm) exceeds supplied vessel distance limit (${limits.maxDistanceOffshoreNm} nm).`,
+          observedValue: distNm,
+          thresholdValue: limits.maxDistanceOffshoreNm,
+          unit: "nm",
+          source: "Mission geometry vs Vessel Digital Profile",
+          timestampUtc: null,
+          displayTimeIst: null,
+          citation
+        });
+      }
+    }
+  }
+  if (vessel && hasVesselProfile) {
+    const hasComm = vessel.communicationEquipment.length > 0;
+    const hasVhf = vessel.communicationEquipment.includes("vhf_radio");
+    const hasLifeJackets = vessel.safetyEquipment.includes("life_jackets");
+    const hasNav = vessel.navigationEquipment.length > 0;
+    if (!hasLifeJackets) {
+      pushHazard({
+        category: "equipment_limitation",
+        severity: "caution",
+        title: "Life jackets not recorded in vessel profile",
+        detail: "Confirm serviceable life jackets for every crew member before departure.",
+        observedValue: null,
+        thresholdValue: null,
+        unit: null,
+        source: "Vessel Digital Profile",
+        timestampUtc: null,
+        displayTimeIst: null
+      });
+    }
+    if (!hasComm || !hasVhf) {
+      pushHazard({
+        category: "equipment_limitation",
+        severity: "caution",
+        title: !hasComm ? "No communication equipment recorded" : "VHF marine radio (Ch 16) not recorded",
+        detail: "Verify reliable marine communication (VHF Ch 16 / Coast Guard 1554 reachability) before leaving harbour.",
+        observedValue: null,
+        thresholdValue: null,
+        unit: null,
+        source: "Vessel Digital Profile",
+        timestampUtc: null,
+        displayTimeIst: null
+      });
+    }
+    if (!hasNav) {
+      pushHazard({
+        category: "equipment_limitation",
+        severity: "caution",
+        title: "No navigation equipment recorded",
+        detail: "Verify compass, GPS, or backup navigation instruments prior to departure.",
+        observedValue: null,
+        thresholdValue: null,
+        unit: null,
+        source: "Vessel Digital Profile",
+        timestampUtc: null,
+        displayTimeIst: null
+      });
+    }
+  }
+  if (conflicts.length > 0) {
+    needsExpertReview = true;
+  }
+  let status;
+  let statusSummary;
+  if (hasOfficialWarning) {
+    status = "official_warning_identified";
+    statusSummary = "Official marine warning identified. Review the official advisory directly and consult harbour authorities before any departure.";
+  } else if (hasLimitExceeded) {
+    status = "operational_limit_exceeded";
+    statusSummary = "One or more documented, cited vessel operational limits are exceeded by available forecast conditions or planned mission parameters.";
+  } else if (needsExpertReview) {
+    status = "expert_review_required";
+    statusSummary = "Unresolved data conflicts, invalid mission timing, or uncited vessel thresholds require qualified maritime expert review.";
+  } else if (!hasVesselProfile || !limitsConfigured || !correlationReport || correlated.length === 0) {
+    status = "insufficient_evidence";
+    statusSummary = "Insufficient verified evidence to evaluate vessel-specific operational limits. No safety clearance or risk score is issued.";
+  } else {
+    status = "hazard_identified";
+    statusSummary = "No supplied cited operational limits were exceeded, but data gaps (official warning/visibility feeds) or equipment disclosures remain. This is NOT a safety clearance.";
+  }
+  recommendedPrecautions.push(
+    "Confirm current IMD marine bulletins, INCOIS advisories, and local harbour warning signals before sailing."
+  );
+  if (hasLimitExceeded || hasOfficialWarning) {
+    recommendedPrecautions.push(
+      "Consult experienced harbour authorities and consider postponing departure or shortening the mission window."
+    );
+  }
+  if (conflicts.length > 0) {
+    recommendedPrecautions.push(
+      "Cross-check conflicting source values against harbour observations or official bulletins before deciding."
+    );
+  }
+  if (!limitsConfigured) {
+    recommendedPrecautions.push(
+      "Record your vessel\u2019s builder/surveyor-documented operating limits with source citations in the Vessel Digital Profile."
+    );
+  }
+  recommendedPrecautions.push(
+    "File your departure and expected return plan with a trusted shore contact and keep Coast Guard helpline 1554 / VHF Ch 16 ready."
+  );
+  if (correlationReport?.corroborationMode === "single_source") {
+    limitations.push(
+      "Environmental assessment relies on a single underlying forecast provider (no independent cross-agency corroboration connected)."
+    );
+  }
+  const digitalTwin = buildMissionDigitalTwin(vessel, mission, correlationReport, nowMs);
+  return {
+    prototypeNotice: PROTOTYPE_RISK_NOTICE,
+    safetyClearanceIssued: false,
+    evaluatedAtUtc,
+    evaluatedAtIst,
+    status,
+    statusSummary,
+    vesselContext: vessel,
+    missionContext: mission,
+    digitalTwin,
+    hazards,
+    supportingObservations,
+    dataSourcesAndTimestamps,
+    missingEvidence: Array.from(new Set(missingEvidence)),
+    conflictingEvidence: Array.from(new Set(conflictingEvidence)),
+    recommendedPrecautions: Array.from(new Set(recommendedPrecautions)),
+    limitations: Array.from(new Set(limitations)),
+    validationRequirements: VALIDATION_REQUIREMENTS
+  };
+}
+function compareWhatIfScenarios(baselineLabel, baseline, scenarioLabel, scenario) {
+  const baseHazardTitles = new Set(baseline.hazards.map((h) => h.title));
+  const scenHazardTitles = new Set(scenario.hazards.map((h) => h.title));
+  const addedHazards = scenario.hazards.map((h) => h.title).filter((t) => !baseHazardTitles.has(t));
+  const resolvedHazards = baseline.hazards.map((h) => h.title).filter((t) => !scenHazardTitles.has(t));
+  const trackedVars = [
+    { key: "windSpeed", label: "Wind Speed", unit: "kn" },
+    { key: "waveHeight", label: "Wave Height", unit: "m" },
+    { key: "wavePeriod", label: "Wave Period", unit: "s" },
+    { key: "oceanCurrentSpeed", label: "Ocean Current", unit: "km/h" }
+  ];
+  const environmentalDeltas = trackedVars.map(({ key, label, unit }) => {
+    const b = baseline.supportingObservations.find((o) => o.variable === key)?.value ?? null;
+    const s = scenario.supportingObservations.find((o) => o.variable === key)?.value ?? null;
+    return {
+      label,
+      unit,
+      baselineValue: b,
+      scenarioValue: s,
+      delta: b !== null && s !== null ? Number((s - b).toFixed(2)) : null
+    };
+  });
+  const baseDur = baseline.digitalTwin?.missionSummary.plannedDurationHours ?? null;
+  const scenDur = scenario.digitalTwin?.missionSummary.plannedDurationHours ?? null;
+  const durationDeltaHours = baseDur !== null && scenDur !== null ? Number((scenDur - baseDur).toFixed(2)) : null;
+  const statusChanged = baseline.status !== scenario.status;
+  const summary = statusChanged ? `Status changed from "${baseline.status.replace(/_/g, " ")}" to "${scenario.status.replace(/_/g, " ")}". Added ${addedHazards.length} hazard(s), resolved ${resolvedHazards.length}.` : `Status remains "${scenario.status.replace(/_/g, " ")}". Added ${addedHazards.length} hazard(s), resolved ${resolvedHazards.length}.`;
+  return {
+    baselineLabel,
+    scenarioLabel,
+    baselineStatus: baseline.status,
+    scenarioStatus: scenario.status,
+    statusChanged,
+    addedHazards,
+    resolvedHazards,
+    environmentalDeltas,
+    durationDeltaHours,
+    summary,
+    disclaimer: "What-if comparison reflects retrieved forecast data and supplied vessel inputs only. Neither scenario represents offshore safety clearance."
+  };
+}
+
 // src/server/agentRegistry.ts
 var TOOL_TO_AGENT_MAP = {
   list_indian_harbours: "data_discovery",
@@ -1764,66 +2303,29 @@ var riskAssessmentAgent = {
       missionCoordinates: ctx.missionCoordinates,
       requestedTimeWindow: ctx.requestedTimeWindow
     });
-    const breakdown = ctx.workspace.countEvidenceBreakdown({
-      missionWindow: correlation.mission
+    const assessment = assessVesselMissionRisk({
+      vessel: ctx.vesselProfile ?? null,
+      mission: ctx.missionContext ?? null,
+      correlationReport: correlation
     });
-    const conflicts = correlation.conflicts;
-    if (breakdown.usableLiveCount === 0) {
-      return {
-        ...makeBaseResult(this, ctx, startedAt, t0),
-        status: "insufficient_evidence",
-        output: {
-          assessmentStatus: "insufficient_evidence",
-          safetyClearanceIssued: false,
-          usableLiveEvidenceCount: 0,
-          unresolvedConflicts: conflicts.length
-        },
-        summary: "No risk assessment generated: zero usable live marine evidence records available.",
-        evidenceIdsProduced: [],
-        uncertainty: "Cannot assess sea state without fresh, aligned verified observations/forecasts.",
-        limitations: [
-          "Validated vessel-specific risk models are not connected.",
-          "Always verify official IMD/INCOIS bulletins and Coast Guard (1554 / VHF Ch 16)."
-        ]
-      };
-    }
-    const usable = ctx.workspace.getUsableLiveEvidence({ missionWindow: correlation.mission });
-    const factors = [];
-    for (const r of usable) {
-      if (typeof r.observations.windSpeedKn === "number") {
-        factors.push(`Model surface wind: ${r.observations.windSpeedKn} kn`);
-      }
-      if (typeof r.observations.waveHeightM === "number") {
-        factors.push(`Model wave height: ${r.observations.waveHeightM} m`);
-      }
-      if (typeof r.observations.wavePeriodS === "number") {
-        factors.push(`Model wave period: ${r.observations.wavePeriodS} s`);
-      }
-      if (typeof r.observations.oceanCurrentSpeedKmh === "number") {
-        factors.push(`Model current speed: ${r.observations.oceanCurrentSpeedKmh} km/h`);
-      }
-    }
-    const hasCriticalConflict = conflicts.length > 0;
-    const status = hasCriticalConflict ? "insufficient_evidence" : "partial";
+    const mappedStatus = assessment.status === "insufficient_evidence" ? "insufficient_evidence" : "partial";
     return {
       ...makeBaseResult(this, ctx, startedAt, t0),
-      status,
+      status: mappedStatus,
       output: {
-        assessmentStatus: hasCriticalConflict ? "conflicting_evidence" : "observations_only_no_clearance",
+        assessmentStatus: assessment.status,
         safetyClearanceIssued: false,
         validatedVesselRiskModelConnected: false,
         corroborationMode: correlation.corroborationMode,
-        observedFactors: factors,
-        missingOfficialFeeds: ["IMD live storm/cyclone warnings", "Harbour signal flags", "Validated vessel stability/risk model"],
-        unresolvedConflicts: conflicts.map((c) => c.note)
+        hazardsCount: assessment.hazards.length,
+        missingEvidence: assessment.missingEvidence,
+        unresolvedConflicts: assessment.conflictingEvidence,
+        riskAssessment: assessment
       },
-      summary: hasCriticalConflict ? `Paused risk notes due to ${conflicts.length} unresolved observation conflict(s). No safety clearance issued.` : `Summarized ${factors.length} neutral model factor(s) (${correlation.corroborationMode.replace(/_/g, " ")}). No vessel risk rating or offshore safety clearance issued.`,
+      summary: `${assessment.status.replace(/_/g, " ").toUpperCase()}: ${assessment.statusSummary}`,
       evidenceIdsProduced: [],
-      uncertainty: "No validated vessel-type risk model or live cyclone warning feed connected.",
-      limitations: [
-        "NEVER issues offshore safety clearance.",
-        "Confirm official IMD/INCOIS bulletins and harbour guidance before sailing."
-      ]
+      uncertainty: "Unvalidated research prototype; requires qualified marine expert review.",
+      limitations: assessment.limitations
     };
   }
 };
@@ -3363,7 +3865,9 @@ function agentStatusToAvailability(status) {
 }
 function buildPlannerSystemPrompt(context) {
   const nowUtc = (/* @__PURE__ */ new Date()).toISOString();
-  const contextText = context ? `Active dashboard location: ${context.locationLabel} (${context.locationKind}${context.harbourId ? `, harbourId="${context.harbourId}"` : ""}, lat=${context.latitude.toFixed(4)}, lon=${context.longitude.toFixed(4)}). Units: ${context.unitSystem}.${context.vesselContext ? ` Vessel context: ${context.vesselContext}.` : ""}` : "No active dashboard location provided.";
+  const vesselSummary = context?.vesselProfile ? ` Vessel Digital Profile: ${context.vesselProfile.name || "Unnamed"} (${context.vesselProfile.category}, length=${context.vesselProfile.lengthM ?? "?"}m, crew=${context.vesselProfile.crewSize ?? "?"}, hasCitation=${Boolean(context.vesselProfile.documentedLimits.limitSourceCitation.trim())}).` : context?.vesselContext ? ` Vessel context: ${context.vesselContext}.` : "";
+  const missionSummary = context?.missionContext ? ` Mission Context: ${context.missionContext.departure.label}${context.missionContext.destination ? ` -> ${context.missionContext.destination.label}` : ""}, purpose="${context.missionContext.missionPurpose || "unspecified"}", window=${context.missionContext.departureTimeIso ?? "?"} to ${context.missionContext.expectedReturnTimeIso ?? "?"}.` : "";
+  const contextText = context ? `Active dashboard location: ${context.locationLabel} (${context.locationKind}${context.harbourId ? `, harbourId="${context.harbourId}"` : ""}, lat=${context.latitude.toFixed(4)}, lon=${context.longitude.toFixed(4)}). Units: ${context.unitSystem}.${vesselSummary}${missionSummary}` : "No active dashboard location provided.";
   return [
     "You are the ORCA \u2013 SAGAR Autonomous Multi-Agent Planner.",
     `Current UTC time: ${nowUtc}.`,
@@ -3985,6 +4489,7 @@ ${JSON.stringify(failureSnapshot)}`,
   if (shouldRunRoute(message)) postAgentJobs.push("route_planning");
   if (shouldRunVisualization(message, preCollabBreakdown.usableLiveCount)) postAgentJobs.push("visualization");
   let visualizationSpecs = [];
+  let riskAssessment;
   if (postAgentJobs.length > 0) {
     const postResults = await Promise.all(
       postAgentJobs.map(
@@ -4001,7 +4506,9 @@ ${JSON.stringify(failureSnapshot)}`,
           requiresLiveData: analysis.requiresLiveData,
           missionLabel: missionLabelResolved,
           missionCoordinates: missionCoordsResolved,
-          requestedTimeWindow: analysis.timeWindow
+          requestedTimeWindow: analysis.timeWindow ?? context?.missionContext?.departureTimeIso ?? null,
+          vesselProfile: context?.vesselProfile ?? null,
+          missionContext: context?.missionContext ?? null
         })
       )
     );
@@ -4009,6 +4516,9 @@ ${JSON.stringify(failureSnapshot)}`,
       agentResults.push(r);
       if (r.agentId === "visualization" && Array.isArray(r.output.specs)) {
         visualizationSpecs = r.output.specs;
+      }
+      if (r.agentId === "risk_assessment" && r.output.riskAssessment) {
+        riskAssessment = r.output.riskAssessment;
       }
     }
   }
@@ -4153,7 +4663,16 @@ ${JSON.stringify(conflicts)}` : "Unresolved observation conflicts: none.",
       `VERIFIED EVIDENCE WORKSPACE:
 ${JSON.stringify(evidenceBundle)}`,
       agentFindings.length > 0 ? `COLLABORATIVE AGENT FINDINGS:
-${JSON.stringify(agentFindings)}` : ""
+${JSON.stringify(agentFindings)}` : "",
+      riskAssessment ? `VESSEL-SPECIFIC RISK ASSESSMENT (UNVALIDATED PROTOTYPE, NO SAFETY CLEARANCE):
+${JSON.stringify({
+        status: riskAssessment.status,
+        statusSummary: riskAssessment.statusSummary,
+        safetyClearanceIssued: false,
+        hazards: riskAssessment.hazards,
+        missingEvidence: riskAssessment.missingEvidence,
+        recommendedPrecautions: riskAssessment.recommendedPrecautions
+      })}` : ""
     ].filter(Boolean).join("\n\n");
     finalReply = (await llmInvoke({
       systemInstruction: buildSynthesisSystemPrompt(detailLevel, analysis, context),
@@ -4217,6 +4736,7 @@ ${JSON.stringify(agentFindings)}` : ""
     executionSummary,
     collaborationSummary,
     correlationReport,
+    riskAssessment,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     model
   };
@@ -4514,6 +5034,26 @@ async function runMarineAssistant({
   }
 }
 
+// src/types/vesselRisk.ts
+var EQUIPMENT_LABELS = {
+  vhf_radio: "VHF marine radio (Ch 16)",
+  ais_transponder: "AIS transponder",
+  mobile_phone: "Mobile phone (waterproof pouch)",
+  epirb_plb: "EPIRB / PLB beacon",
+  satellite_phone: "Satellite phone",
+  gps_unit: "GPS receiver",
+  magnetic_compass: "Magnetic compass",
+  chartplotter: "Chartplotter",
+  depth_sounder: "Depth sounder / echo sounder",
+  radar: "Marine radar",
+  life_jackets: "Life jackets (all crew)",
+  lifebuoy: "Lifebuoy ring",
+  distress_flares: "Distress flares / signal kit",
+  first_aid_kit: "First aid kit",
+  fire_extinguisher: "Fire extinguisher",
+  bilge_pump: "Bilge pump"
+};
+
 // server.ts
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
@@ -4570,8 +5110,142 @@ function sanitizeContext(raw) {
     latitude: lat,
     longitude: lon,
     unitSystem,
-    vesselContext
+    vesselContext,
+    vesselProfile: sanitizeVesselProfile(rec.vesselProfile),
+    missionContext: sanitizeMissionContext(rec.missionContext)
   };
+}
+var VALID_VESSEL_CATEGORIES = /* @__PURE__ */ new Set([
+  "non_motorized",
+  "motorized_frp",
+  "mechanized_trawler",
+  "gillnetter",
+  "longliner",
+  "other",
+  "unspecified"
+]);
+var VALID_EQUIPMENT_KEYS = new Set(Object.keys(EQUIPMENT_LABELS));
+function asPositiveOrNull(raw, max) {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0 || raw > max) return null;
+  return raw;
+}
+function sanitizeEquipmentList(raw) {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw.filter((item) => typeof item === "string" && VALID_EQUIPMENT_KEYS.has(item))
+    )
+  ).slice(0, 20);
+}
+function sanitizeDocumentedLimits(raw) {
+  const rec = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  return {
+    maxWindSpeedKn: asPositiveOrNull(rec.maxWindSpeedKn, 150),
+    maxWaveHeightM: asPositiveOrNull(rec.maxWaveHeightM, 30),
+    minWavePeriodS: asPositiveOrNull(rec.minWavePeriodS, 40),
+    maxCurrentSpeedKmh: asPositiveOrNull(rec.maxCurrentSpeedKmh, 40),
+    maxDurationHours: asPositiveOrNull(rec.maxDurationHours, 720),
+    maxDistanceOffshoreNm: asPositiveOrNull(rec.maxDistanceOffshoreNm, 500),
+    limitSourceCitation: typeof rec.limitSourceCitation === "string" ? rec.limitSourceCitation.trim().slice(0, 240) : ""
+  };
+}
+function sanitizeVesselProfile(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const rec = raw;
+  const category = typeof rec.category === "string" && VALID_VESSEL_CATEGORIES.has(rec.category) ? rec.category : "unspecified";
+  return {
+    name: typeof rec.name === "string" ? rec.name.trim().slice(0, 100) : "",
+    category,
+    lengthM: asPositiveOrNull(rec.lengthM, 200),
+    beamM: asPositiveOrNull(rec.beamM, 60),
+    draftM: asPositiveOrNull(rec.draftM, 30),
+    engineCapacityHp: asPositiveOrNull(rec.engineCapacityHp, 2e4),
+    crewSize: asPositiveOrNull(rec.crewSize, 500),
+    fuelCapacityL: asPositiveOrNull(rec.fuelCapacityL, 2e5),
+    communicationEquipment: sanitizeEquipmentList(rec.communicationEquipment),
+    navigationEquipment: sanitizeEquipmentList(rec.navigationEquipment),
+    safetyEquipment: sanitizeEquipmentList(rec.safetyEquipment),
+    documentedLimits: sanitizeDocumentedLimits(rec.documentedLimits)
+  };
+}
+function sanitizeLocationRef(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw;
+  const lat = typeof rec.latitude === "number" && Number.isFinite(rec.latitude) ? rec.latitude : null;
+  const lon = typeof rec.longitude === "number" && Number.isFinite(rec.longitude) ? rec.longitude : null;
+  if (lat === null || lon === null || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  return {
+    harbourId: typeof rec.harbourId === "string" && rec.harbourId.trim() ? rec.harbourId.trim().slice(0, 64) : void 0,
+    label: typeof rec.label === "string" && rec.label.trim() ? rec.label.trim().slice(0, 120) : "Selected coordinate",
+    latitude: lat,
+    longitude: lon
+  };
+}
+function sanitizeMissionContext(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const rec = raw;
+  const departure = sanitizeLocationRef(rec.departure);
+  if (!departure) return void 0;
+  return {
+    departure,
+    destination: sanitizeLocationRef(rec.destination),
+    missionPurpose: typeof rec.missionPurpose === "string" ? rec.missionPurpose.trim().slice(0, 160) : "",
+    departureTimeIso: typeof rec.departureTimeIso === "string" && rec.departureTimeIso.trim() ? rec.departureTimeIso.trim().slice(0, 40) : null,
+    expectedReturnTimeIso: typeof rec.expectedReturnTimeIso === "string" && rec.expectedReturnTimeIso.trim() ? rec.expectedReturnTimeIso.trim().slice(0, 40) : null,
+    notes: typeof rec.notes === "string" ? rec.notes.trim().slice(0, 400) : void 0
+  };
+}
+async function evaluateLiveMissionRisk(vessel, mission, signal) {
+  const workspace = new EvidenceWorkspace();
+  const targetCoords = mission?.departure ?? null;
+  if (targetCoords) {
+    const toolArgs = targetCoords.harbourId ? { harbourId: targetCoords.harbourId } : { latitude: targetCoords.latitude, longitude: targetCoords.longitude };
+    const requestedWindow = mission?.departureTimeIso ?? null;
+    await Promise.all([
+      AGENT_REGISTRY.weather_intelligence.execute({
+        taskId: "risk_weather",
+        wave: 1,
+        dependsOn: [],
+        inputs: toolArgs,
+        purpose: "Fetch weather evidence for mission risk assessment",
+        workspace,
+        runTool: (tool, args, sig) => executeMarineTool(tool, args, sig),
+        signal,
+        userQuery: "wind waves wave period sea surface temperature",
+        requiresLiveData: true,
+        missionLabel: targetCoords.label,
+        missionCoordinates: { latitude: targetCoords.latitude, longitude: targetCoords.longitude },
+        requestedTimeWindow: requestedWindow
+      }),
+      AGENT_REGISTRY.ocean_analytics.execute({
+        taskId: "risk_ocean",
+        wave: 1,
+        dependsOn: [],
+        inputs: toolArgs,
+        purpose: "Fetch ocean current evidence for mission risk assessment",
+        workspace,
+        runTool: (tool, args, sig) => executeMarineTool(tool, args, sig),
+        signal,
+        userQuery: "ocean currents sea level",
+        requiresLiveData: true,
+        missionLabel: targetCoords.label,
+        missionCoordinates: { latitude: targetCoords.latitude, longitude: targetCoords.longitude },
+        requestedTimeWindow: requestedWindow
+      })
+    ]);
+  }
+  const correlationReport = workspace.correlate({
+    userQuery: "wind waves wave period ocean currents sea surface temperature",
+    missionLabel: targetCoords?.label ?? null,
+    missionCoordinates: targetCoords ? { latitude: targetCoords.latitude, longitude: targetCoords.longitude } : null,
+    requestedTimeWindow: mission?.departureTimeIso ?? null
+  });
+  const assessment = assessVesselMissionRisk({
+    vessel,
+    mission,
+    correlationReport
+  });
+  return { assessment, correlationReport };
 }
 async function createApp() {
   const app = express();
@@ -4668,6 +5342,86 @@ async function createApp() {
       const code = typeof typed?.code === "string" ? typed.code : "UPSTREAM_ERROR";
       const safeMessage = typeof typed?.message === "string" && typed.message.trim().length > 0 ? typed.message : "Unable to complete the AI request right now. No simulated response was generated.";
       res.status(statusCode).json({ error: safeMessage, code });
+    } finally {
+      res.off("close", onClose);
+    }
+  });
+  app.post("/api/risk/assess", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const ipKey = req.ip || req.socket.remoteAddress || "unknown";
+    if (isRateLimited(ipKey)) {
+      res.status(429).json({
+        error: "Too many requests in a short window. Please wait a minute before trying again.",
+        code: "LOCAL_RATE_LIMIT"
+      });
+      return;
+    }
+    const body = req.body ?? {};
+    const vessel = sanitizeVesselProfile(body.vesselProfile) ?? null;
+    const mission = sanitizeMissionContext(body.missionContext) ?? null;
+    const rawScenario = body.whatIfScenario;
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    res.on("close", onClose);
+    try {
+      const baseline = await evaluateLiveMissionRisk(vessel, mission, abortController.signal);
+      let comparison = null;
+      let scenarioAssessment = null;
+      if (rawScenario && typeof rawScenario === "object" && mission) {
+        const cleanScenarioIso = (raw, fallback) => {
+          if (raw === void 0) return fallback;
+          if (raw === null || raw === "") return null;
+          return typeof raw === "string" && raw.trim().length <= 64 ? raw.trim() : fallback;
+        };
+        const scenMission = {
+          ...mission,
+          departure: sanitizeLocationRef(rawScenario.departure) ?? mission.departure,
+          destination: rawScenario.destination !== void 0 ? sanitizeLocationRef(rawScenario.destination) : mission.destination,
+          departureTimeIso: cleanScenarioIso(
+            rawScenario.departureTimeIso,
+            mission.departureTimeIso
+          ),
+          expectedReturnTimeIso: cleanScenarioIso(
+            rawScenario.expectedReturnTimeIso,
+            mission.expectedReturnTimeIso
+          )
+        };
+        const scenVessel = vessel ? {
+          ...vessel,
+          ...sanitizeVesselProfile({ ...vessel, ...rawScenario.vesselOverrides ?? {} }),
+          documentedLimits: sanitizeDocumentedLimits({
+            ...vessel.documentedLimits,
+            ...rawScenario.vesselOverrides?.documentedLimits ?? {},
+            ...rawScenario.documentedLimitOverrides ?? {}
+          })
+        } : null;
+        const scenEval = await evaluateLiveMissionRisk(
+          scenVessel,
+          scenMission,
+          abortController.signal
+        );
+        scenarioAssessment = scenEval.assessment;
+        comparison = compareWhatIfScenarios(
+          "Baseline mission",
+          baseline.assessment,
+          typeof rawScenario.label === "string" && rawScenario.label.trim() ? rawScenario.label.trim().slice(0, 80) : "What-if scenario",
+          scenEval.assessment
+        );
+      }
+      if (!res.writableEnded) {
+        res.json({
+          assessment: baseline.assessment,
+          correlationReport: baseline.correlationReport,
+          scenarioAssessment,
+          comparison
+        });
+      }
+    } catch (err) {
+      if (abortController.signal.aborted || res.writableEnded) return;
+      const msg = err instanceof Error ? err.message : "Unable to evaluate mission risk right now.";
+      res.status(502).json({ error: msg, code: "RISK_ASSESSMENT_ERROR" });
     } finally {
       res.off("close", onClose);
     }

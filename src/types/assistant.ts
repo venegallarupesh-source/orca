@@ -3,6 +3,11 @@ import type {
   AgentCollaborationSummary,
   SpatialTemporalCorrelationReport,
 } from './agents';
+import type {
+  MissionContext,
+  VesselDigitalProfile,
+  VesselRiskAssessment,
+} from './vesselRisk';
 
 export type AssistantDetailLevel = 'simple' | 'detailed';
 
@@ -133,6 +138,7 @@ export interface AssistantMessage {
   executionSummary?: ExecutionSummary;
   collaborationSummary?: AgentCollaborationSummary;
   correlationReport?: SpatialTemporalCorrelationReport;
+  riskAssessment?: VesselRiskAssessment;
   error?: boolean;
 }
 
@@ -144,6 +150,8 @@ export interface AssistantActiveContext {
   longitude: number;
   unitSystem: 'nautical' | 'metric';
   vesselContext?: string;
+  vesselProfile?: VesselDigitalProfile;
+  missionContext?: MissionContext;
 }
 
 export interface AssistantHistoryTurn {
@@ -166,6 +174,7 @@ export interface AssistantResponsePayload {
   executionSummary?: ExecutionSummary;
   collaborationSummary?: AgentCollaborationSummary;
   correlationReport?: SpatialTemporalCorrelationReport;
+  riskAssessment?: VesselRiskAssessment;
   timestamp: string;
   model: string;
 }

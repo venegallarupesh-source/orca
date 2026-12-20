@@ -27,7 +27,9 @@ import type {
   PlannedTrip,
   UnitSystem,
 } from '../types/navigation';
+import type { MissionContext, VesselDigitalProfile } from '../types/vesselRisk';
 import { ConnectionNotice } from './ConnectionNotice';
+import { MissionRiskPanel } from './MissionRiskPanel';
 import { ResilientImage } from './ResilientImage';
 import { WeatherDataPanel } from './WeatherDataPanel';
 
@@ -243,6 +245,10 @@ interface MissionPlanningViewProps {
   trips: PlannedTrip[];
   onAddTrip: (trip: Omit<PlannedTrip, 'id' | 'createdAt'>) => void;
   onDeleteTrip: (id: string) => void;
+  vesselProfile: VesselDigitalProfile;
+  onChangeVesselProfile: (next: VesselDigitalProfile) => void;
+  missionContext: MissionContext;
+  onChangeMissionContext: (next: MissionContext) => void;
 }
 
 export function MissionPlanningView({
@@ -251,15 +257,59 @@ export function MissionPlanningView({
   trips,
   onAddTrip,
   onDeleteTrip,
+  vesselProfile,
+  onChangeVesselProfile,
+  missionContext,
+  onChangeMissionContext,
 }: MissionPlanningViewProps) {
-  const [vesselName, setVesselName] = useState('');
-  const [harbourId, setHarbourId] = useState(selectedHarbourId);
-  const [departureDate, setDepartureDate] = useState('');
-  const [departureTime, setDepartureTime] = useState('04:30');
-  const [crewCount, setCrewCount] = useState('4');
-  const [notes, setNotes] = useState('');
+  const [vesselName, setVesselName] = useState(vesselProfile.name);
+  const [crewCount, setCrewCount] = useState(
+    vesselProfile.crewSize !== null ? String(vesselProfile.crewSize) : '4'
+  );
+  const [notes, setNotes] = useState(missionContext.notes ?? '');
   const [error, setError] = useState('');
   const [savedFeedback, setSavedFeedback] = useState(false);
+
+  const harbourId = missionContext.departure.harbourId || selectedHarbourId;
+  const destinationHarbourId = missionContext.destination?.harbourId ?? '';
+  const departureLocalValue = missionContext.departureTimeIso
+    ? missionContext.departureTimeIso.slice(0, 16)
+    : '';
+  const returnLocalValue = missionContext.expectedReturnTimeIso
+    ? missionContext.expectedReturnTimeIso.slice(0, 16)
+    : '';
+
+  const handleDepartureChange = (id: string) => {
+    const harbour = INDIAN_HARBOURS.find((h) => h.id === id);
+    if (!harbour) return;
+    onChangeMissionContext({
+      ...missionContext,
+      departure: {
+        harbourId: harbour.id,
+        label: harbour.name,
+        latitude: harbour.latitude,
+        longitude: harbour.longitude,
+      },
+    });
+  };
+
+  const handleDestinationChange = (id: string) => {
+    if (!id) {
+      onChangeMissionContext({ ...missionContext, destination: null });
+      return;
+    }
+    const harbour = INDIAN_HARBOURS.find((h) => h.id === id);
+    if (!harbour) return;
+    onChangeMissionContext({
+      ...missionContext,
+      destination: {
+        harbourId: harbour.id,
+        label: harbour.name,
+        latitude: harbour.latitude,
+        longitude: harbour.longitude,
+      },
+    });
+  };
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -268,15 +318,18 @@ export function MissionPlanningView({
       return;
     }
     setError('');
+    const [depDatePart = '', depTimePart = ''] = departureLocalValue.split('T');
     onAddTrip({
       vesselName: vesselName.trim(),
       harbourId,
-      departureDate: departureDate || 'Date not set',
-      departureTime: departureTime || 'Time not set',
+      destinationHarbourId: destinationHarbourId || undefined,
+      missionPurpose: missionContext.missionPurpose.trim() || undefined,
+      departureDate: depDatePart || 'Date not set',
+      departureTime: depTimePart || 'Time not set',
+      expectedReturnTime: returnLocalValue ? returnLocalValue.replace('T', ' ') : undefined,
       crewCount: crewCount.trim() || 'Not specified',
       notes: notes.trim(),
     });
-    setVesselName('');
     setNotes('');
     setSavedFeedback(true);
     window.setTimeout(() => setSavedFeedback(false), 3000);
@@ -332,58 +385,72 @@ export function MissionPlanningView({
             />
           </div>
 
-          <div>
-            <label
-              htmlFor="trip-harbour"
-              className="block text-sm font-semibold text-[#0B1F33] dark:text-[#ECF3F8] mb-1.5"
-            >
-              Departure harbour
-            </label>
-            <select
-              id="trip-harbour"
-              value={harbourId}
-              onChange={(e) => setHarbourId(e.target.value)}
-              className="min-h-[48px] w-full rounded-xl border border-[#B8C9D7] dark:border-[#24445E] bg-[#F8FAFC] dark:bg-[#081927] px-4 text-base text-[#0B1F33] dark:text-[#ECF3F8]"
-            >
-              {INDIAN_HARBOURS.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name} ({item.state})
-                </option>
-              ))}
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="trip-harbour"
+                className="block text-sm font-semibold text-[#0B1F33] dark:text-[#ECF3F8] mb-1.5"
+              >
+                Departure harbour
+              </label>
+              <select
+                id="trip-harbour"
+                value={harbourId}
+                onChange={(e) => handleDepartureChange(e.target.value)}
+                className="min-h-[48px] w-full rounded-xl border border-[#B8C9D7] dark:border-[#24445E] bg-[#F8FAFC] dark:bg-[#081927] px-4 text-sm text-[#0B1F33] dark:text-[#ECF3F8]"
+              >
+                {INDIAN_HARBOURS.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name} ({item.state})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="trip-destination"
+                className="block text-sm font-semibold text-[#0B1F33] dark:text-[#ECF3F8] mb-1.5"
+              >
+                Destination (optional)
+              </label>
+              <select
+                id="trip-destination"
+                value={destinationHarbourId}
+                onChange={(e) => handleDestinationChange(e.target.value)}
+                className="min-h-[48px] w-full rounded-xl border border-[#B8C9D7] dark:border-[#24445E] bg-[#F8FAFC] dark:bg-[#081927] px-4 text-sm text-[#0B1F33] dark:text-[#ECF3F8]"
+              >
+                <option value="">Return to departure / local grounds</option>
+                {INDIAN_HARBOURS.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name} ({item.state})
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label
-                htmlFor="trip-date"
+                htmlFor="trip-purpose"
                 className="block text-sm font-semibold text-[#0B1F33] dark:text-[#ECF3F8] mb-1.5"
               >
-                Date
+                Mission purpose
               </label>
               <input
-                id="trip-date"
-                type="date"
-                value={departureDate}
-                onChange={(e) => setDepartureDate(e.target.value)}
-                className="min-h-[48px] w-full rounded-xl border border-[#B8C9D7] dark:border-[#24445E] bg-[#F8FAFC] dark:bg-[#081927] px-3 text-sm text-[#0B1F33] dark:text-[#ECF3F8]"
+                id="trip-purpose"
+                type="text"
+                maxLength={120}
+                value={missionContext.missionPurpose}
+                onChange={(e) =>
+                  onChangeMissionContext({ ...missionContext, missionPurpose: e.target.value })
+                }
+                placeholder="e.g. Coastal gillnetting, harbour transit"
+                className="min-h-[48px] w-full rounded-xl border border-[#B8C9D7] dark:border-[#24445E] bg-[#F8FAFC] dark:bg-[#081927] px-4 text-sm text-[#0B1F33] dark:text-[#ECF3F8]"
               />
             </div>
-            <div>
-              <label
-                htmlFor="trip-time"
-                className="block text-sm font-semibold text-[#0B1F33] dark:text-[#ECF3F8] mb-1.5"
-              >
-                Time
-              </label>
-              <input
-                id="trip-time"
-                type="time"
-                value={departureTime}
-                onChange={(e) => setDepartureTime(e.target.value)}
-                className="min-h-[48px] w-full rounded-xl border border-[#B8C9D7] dark:border-[#24445E] bg-[#F8FAFC] dark:bg-[#081927] px-3 text-sm text-[#0B1F33] dark:text-[#ECF3F8]"
-              />
-            </div>
+
             <div>
               <label
                 htmlFor="crew-count"
@@ -403,6 +470,49 @@ export function MissionPlanningView({
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="trip-departure-dt"
+                className="block text-sm font-semibold text-[#0B1F33] dark:text-[#ECF3F8] mb-1.5"
+              >
+                Expected departure (IST)
+              </label>
+              <input
+                id="trip-departure-dt"
+                type="datetime-local"
+                value={departureLocalValue}
+                onChange={(e) =>
+                  onChangeMissionContext({
+                    ...missionContext,
+                    departureTimeIso: e.target.value || null,
+                  })
+                }
+                className="min-h-[48px] w-full rounded-xl border border-[#B8C9D7] dark:border-[#24445E] bg-[#F8FAFC] dark:bg-[#081927] px-3 text-sm text-[#0B1F33] dark:text-[#ECF3F8]"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="trip-return-dt"
+                className="block text-sm font-semibold text-[#0B1F33] dark:text-[#ECF3F8] mb-1.5"
+              >
+                Expected return (IST)
+              </label>
+              <input
+                id="trip-return-dt"
+                type="datetime-local"
+                value={returnLocalValue}
+                onChange={(e) =>
+                  onChangeMissionContext({
+                    ...missionContext,
+                    expectedReturnTimeIso: e.target.value || null,
+                  })
+                }
+                className="min-h-[48px] w-full rounded-xl border border-[#B8C9D7] dark:border-[#24445E] bg-[#F8FAFC] dark:bg-[#081927] px-3 text-sm text-[#0B1F33] dark:text-[#ECF3F8]"
+              />
+            </div>
+          </div>
+
           <div>
             <label
               htmlFor="trip-notes"
@@ -414,7 +524,10 @@ export function MissionPlanningView({
               id="trip-notes"
               rows={3}
               value={notes}
-              onChange={(e) => setNotes(e.target.value)}
+              onChange={(e) => {
+                setNotes(e.target.value);
+                onChangeMissionContext({ ...missionContext, notes: e.target.value });
+              }}
               placeholder="Write down notes for your crew or shore contact..."
               className="w-full rounded-xl border border-[#B8C9D7] dark:border-[#24445E] bg-[#F8FAFC] dark:bg-[#081927] p-4 text-sm text-[#0B1F33] dark:text-[#ECF3F8]"
             />
@@ -476,9 +589,20 @@ export function MissionPlanningView({
                           {trip.vesselName}
                         </p>
                         <p className="mt-1 text-xs text-[#425B70] dark:text-[#96B0C6] font-mono tabular-nums">
-                          {harbour ? harbour.name : trip.harbourId} · {trip.departureDate} ·{' '}
-                          {trip.departureTime} · Crew: {trip.crewCount}
+                          {harbour ? harbour.name : trip.harbourId}
+                          {trip.destinationHarbourId
+                            ? ` → ${INDIAN_HARBOURS.find((h) => h.id === trip.destinationHarbourId)?.name ?? trip.destinationHarbourId}`
+                            : ''}
+                          {' · '}
+                          {trip.departureDate} · {trip.departureTime}
+                          {trip.expectedReturnTime ? ` → ${trip.expectedReturnTime}` : ''}
+                          {' · '}Crew: {trip.crewCount}
                         </p>
+                        {trip.missionPurpose && (
+                          <p className="mt-1 text-xs font-semibold text-[#0A5E7A] dark:text-[#38BDF8]">
+                            Purpose: {trip.missionPurpose}
+                          </p>
+                        )}
                         {trip.notes && (
                           <p className="mt-2 text-sm leading-relaxed text-[#3A5166] dark:text-[#B5CBDD]">
                             {trip.notes}
@@ -501,6 +625,13 @@ export function MissionPlanningView({
           </div>
         </div>
       </div>
+
+      <MissionRiskPanel
+        vesselProfile={vesselProfile}
+        onChangeVesselProfile={onChangeVesselProfile}
+        missionContext={missionContext}
+        onChangeMissionContext={onChangeMissionContext}
+      />
     </div>
   );
 }

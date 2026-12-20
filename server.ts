@@ -14,8 +14,24 @@ import {
   isGeminiConfigured,
   runMarineAssistant,
 } from './src/server/geminiAssistant';
-import { getAgentCatalog } from './src/server/agentRegistry';
+import { getAgentCatalog, AGENT_REGISTRY } from './src/server/agentRegistry';
 import { PLANNER_LIMITS } from './src/server/planSchema';
+import { EvidenceWorkspace } from './src/server/evidenceWorkspace';
+import { executeMarineTool } from './src/server/marineTools';
+import {
+  assessVesselMissionRisk,
+  compareWhatIfScenarios,
+} from './src/server/vesselRiskEngine';
+import type {
+  DocumentedOperationalLimits,
+  EquipmentKey,
+  MissionContext,
+  MissionLocationRef,
+  VesselCategory,
+  VesselDigitalProfile,
+  WhatIfScenarioInput,
+} from './src/types/vesselRisk';
+import { EQUIPMENT_LABELS } from './src/types/vesselRisk';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -93,7 +109,175 @@ function sanitizeContext(raw: unknown): AssistantActiveContext | undefined {
     longitude: lon,
     unitSystem,
     vesselContext,
+    vesselProfile: sanitizeVesselProfile(rec.vesselProfile),
+    missionContext: sanitizeMissionContext(rec.missionContext),
   };
+}
+
+const VALID_VESSEL_CATEGORIES = new Set<VesselCategory>([
+  'non_motorized',
+  'motorized_frp',
+  'mechanized_trawler',
+  'gillnetter',
+  'longliner',
+  'other',
+  'unspecified',
+]);
+const VALID_EQUIPMENT_KEYS = new Set<string>(Object.keys(EQUIPMENT_LABELS));
+
+function asPositiveOrNull(raw: unknown, max: number): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > max) return null;
+  return raw;
+}
+
+function sanitizeEquipmentList(raw: unknown): EquipmentKey[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw.filter((item): item is EquipmentKey => typeof item === 'string' && VALID_EQUIPMENT_KEYS.has(item))
+    )
+  ).slice(0, 20);
+}
+
+function sanitizeDocumentedLimits(raw: unknown): DocumentedOperationalLimits {
+  const rec = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  return {
+    maxWindSpeedKn: asPositiveOrNull(rec.maxWindSpeedKn, 150),
+    maxWaveHeightM: asPositiveOrNull(rec.maxWaveHeightM, 30),
+    minWavePeriodS: asPositiveOrNull(rec.minWavePeriodS, 40),
+    maxCurrentSpeedKmh: asPositiveOrNull(rec.maxCurrentSpeedKmh, 40),
+    maxDurationHours: asPositiveOrNull(rec.maxDurationHours, 720),
+    maxDistanceOffshoreNm: asPositiveOrNull(rec.maxDistanceOffshoreNm, 500),
+    limitSourceCitation:
+      typeof rec.limitSourceCitation === 'string' ? rec.limitSourceCitation.trim().slice(0, 240) : '',
+  };
+}
+
+function sanitizeVesselProfile(raw: unknown): VesselDigitalProfile | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const category: VesselCategory =
+    typeof rec.category === 'string' && VALID_VESSEL_CATEGORIES.has(rec.category as VesselCategory)
+      ? (rec.category as VesselCategory)
+      : 'unspecified';
+
+  return {
+    name: typeof rec.name === 'string' ? rec.name.trim().slice(0, 100) : '',
+    category,
+    lengthM: asPositiveOrNull(rec.lengthM, 200),
+    beamM: asPositiveOrNull(rec.beamM, 60),
+    draftM: asPositiveOrNull(rec.draftM, 30),
+    engineCapacityHp: asPositiveOrNull(rec.engineCapacityHp, 20000),
+    crewSize: asPositiveOrNull(rec.crewSize, 500),
+    fuelCapacityL: asPositiveOrNull(rec.fuelCapacityL, 200000),
+    communicationEquipment: sanitizeEquipmentList(rec.communicationEquipment),
+    navigationEquipment: sanitizeEquipmentList(rec.navigationEquipment),
+    safetyEquipment: sanitizeEquipmentList(rec.safetyEquipment),
+    documentedLimits: sanitizeDocumentedLimits(rec.documentedLimits),
+  };
+}
+
+function sanitizeLocationRef(raw: unknown): MissionLocationRef | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const lat = typeof rec.latitude === 'number' && Number.isFinite(rec.latitude) ? rec.latitude : null;
+  const lon = typeof rec.longitude === 'number' && Number.isFinite(rec.longitude) ? rec.longitude : null;
+  if (lat === null || lon === null || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  return {
+    harbourId:
+      typeof rec.harbourId === 'string' && rec.harbourId.trim() ? rec.harbourId.trim().slice(0, 64) : undefined,
+    label: typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim().slice(0, 120) : 'Selected coordinate',
+    latitude: lat,
+    longitude: lon,
+  };
+}
+
+function sanitizeMissionContext(raw: unknown): MissionContext | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const departure = sanitizeLocationRef(rec.departure);
+  if (!departure) return undefined;
+  return {
+    departure,
+    destination: sanitizeLocationRef(rec.destination),
+    missionPurpose:
+      typeof rec.missionPurpose === 'string' ? rec.missionPurpose.trim().slice(0, 160) : '',
+    departureTimeIso:
+      typeof rec.departureTimeIso === 'string' && rec.departureTimeIso.trim()
+        ? rec.departureTimeIso.trim().slice(0, 40)
+        : null,
+    expectedReturnTimeIso:
+      typeof rec.expectedReturnTimeIso === 'string' && rec.expectedReturnTimeIso.trim()
+        ? rec.expectedReturnTimeIso.trim().slice(0, 40)
+        : null,
+    notes: typeof rec.notes === 'string' ? rec.notes.trim().slice(0, 400) : undefined,
+  };
+}
+
+async function evaluateLiveMissionRisk(
+  vessel: VesselDigitalProfile | null,
+  mission: MissionContext | null,
+  signal?: AbortSignal
+) {
+  const workspace = new EvidenceWorkspace();
+  const targetCoords = mission?.departure ?? null;
+
+  if (targetCoords) {
+    const toolArgs = targetCoords.harbourId
+      ? { harbourId: targetCoords.harbourId }
+      : { latitude: targetCoords.latitude, longitude: targetCoords.longitude };
+    const requestedWindow = mission?.departureTimeIso ?? null;
+
+    await Promise.all([
+      AGENT_REGISTRY.weather_intelligence.execute({
+        taskId: 'risk_weather',
+        wave: 1,
+        dependsOn: [],
+        inputs: toolArgs,
+        purpose: 'Fetch weather evidence for mission risk assessment',
+        workspace,
+        runTool: (tool, args, sig) => executeMarineTool(tool, args, sig),
+        signal,
+        userQuery: 'wind waves wave period sea surface temperature',
+        requiresLiveData: true,
+        missionLabel: targetCoords.label,
+        missionCoordinates: { latitude: targetCoords.latitude, longitude: targetCoords.longitude },
+        requestedTimeWindow: requestedWindow,
+      }),
+      AGENT_REGISTRY.ocean_analytics.execute({
+        taskId: 'risk_ocean',
+        wave: 1,
+        dependsOn: [],
+        inputs: toolArgs,
+        purpose: 'Fetch ocean current evidence for mission risk assessment',
+        workspace,
+        runTool: (tool, args, sig) => executeMarineTool(tool, args, sig),
+        signal,
+        userQuery: 'ocean currents sea level',
+        requiresLiveData: true,
+        missionLabel: targetCoords.label,
+        missionCoordinates: { latitude: targetCoords.latitude, longitude: targetCoords.longitude },
+        requestedTimeWindow: requestedWindow,
+      }),
+    ]);
+  }
+
+  const correlationReport = workspace.correlate({
+    userQuery: 'wind waves wave period ocean currents sea surface temperature',
+    missionLabel: targetCoords?.label ?? null,
+    missionCoordinates: targetCoords
+      ? { latitude: targetCoords.latitude, longitude: targetCoords.longitude }
+      : null,
+    requestedTimeWindow: mission?.departureTimeIso ?? null,
+  });
+
+  const assessment = assessVesselMissionRisk({
+    vessel,
+    mission,
+    correlationReport,
+  });
+
+  return { assessment, correlationReport };
 }
 
 async function createApp() {
@@ -209,6 +393,101 @@ async function createApp() {
           : 'Unable to complete the AI request right now. No simulated response was generated.';
 
       res.status(statusCode).json({ error: safeMessage, code });
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  // Deterministic live Vessel-Specific Risk Assessment & What-If Scenario endpoint (zero LLM quota)
+  app.post('/api/risk/assess', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const ipKey = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(ipKey)) {
+      res.status(429).json({
+        error: 'Too many requests in a short window. Please wait a minute before trying again.',
+        code: 'LOCAL_RATE_LIMIT',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const vessel = sanitizeVesselProfile(body.vesselProfile) ?? null;
+    const mission = sanitizeMissionContext(body.missionContext) ?? null;
+    const rawScenario = body.whatIfScenario as WhatIfScenarioInput | undefined;
+
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    res.on('close', onClose);
+
+    try {
+      const baseline = await evaluateLiveMissionRisk(vessel, mission, abortController.signal);
+      let comparison = null;
+      let scenarioAssessment = null;
+
+      if (rawScenario && typeof rawScenario === 'object' && mission) {
+        const cleanScenarioIso = (raw: unknown, fallback: string | null): string | null => {
+          if (raw === undefined) return fallback;
+          if (raw === null || raw === '') return null;
+          return typeof raw === 'string' && raw.trim().length <= 64 ? raw.trim() : fallback;
+        };
+        const scenMission: MissionContext = {
+          ...mission,
+          departure: sanitizeLocationRef(rawScenario.departure) ?? mission.departure,
+          destination:
+            rawScenario.destination !== undefined
+              ? sanitizeLocationRef(rawScenario.destination)
+              : mission.destination,
+          departureTimeIso: cleanScenarioIso(
+            rawScenario.departureTimeIso,
+            mission.departureTimeIso
+          ),
+          expectedReturnTimeIso: cleanScenarioIso(
+            rawScenario.expectedReturnTimeIso,
+            mission.expectedReturnTimeIso
+          ),
+        };
+        const scenVessel: VesselDigitalProfile | null = vessel
+          ? {
+              ...vessel,
+              ...sanitizeVesselProfile({ ...vessel, ...(rawScenario.vesselOverrides ?? {}) }),
+              documentedLimits: sanitizeDocumentedLimits({
+                ...vessel.documentedLimits,
+                ...(rawScenario.vesselOverrides?.documentedLimits ?? {}),
+                ...(rawScenario.documentedLimitOverrides ?? {}),
+              }),
+            }
+          : null;
+
+        const scenEval = await evaluateLiveMissionRisk(
+          scenVessel,
+          scenMission,
+          abortController.signal
+        );
+        scenarioAssessment = scenEval.assessment;
+        comparison = compareWhatIfScenarios(
+          'Baseline mission',
+          baseline.assessment,
+          typeof rawScenario.label === 'string' && rawScenario.label.trim()
+            ? rawScenario.label.trim().slice(0, 80)
+            : 'What-if scenario',
+          scenEval.assessment
+        );
+      }
+
+      if (!res.writableEnded) {
+        res.json({
+          assessment: baseline.assessment,
+          correlationReport: baseline.correlationReport,
+          scenarioAssessment,
+          comparison,
+        });
+      }
+    } catch (err) {
+      if (abortController.signal.aborted || res.writableEnded) return;
+      const msg = err instanceof Error ? err.message : 'Unable to evaluate mission risk right now.';
+      res.status(502).json({ error: msg, code: 'RISK_ASSESSMENT_ERROR' });
     } finally {
       res.off('close', onClose);
     }

@@ -20,6 +20,7 @@ import type {
   PlannerTaskInputs,
   PlannerTaskStep,
 } from '../types/assistant';
+import type { VesselRiskAssessment } from '../types/vesselRisk';
 import { AGENT_REGISTRY, getAgentIdForTool } from './agentRegistry';
 import { EvidenceWorkspace } from './evidenceWorkspace';
 import { executeMarineTool, type ExecutedToolResult } from './marineTools';
@@ -186,12 +187,20 @@ function agentStatusToAvailability(
 
 function buildPlannerSystemPrompt(context?: AssistantActiveContext): string {
   const nowUtc = new Date().toISOString();
+  const vesselSummary = context?.vesselProfile
+    ? ` Vessel Digital Profile: ${context.vesselProfile.name || 'Unnamed'} (${context.vesselProfile.category}, length=${context.vesselProfile.lengthM ?? '?'}m, crew=${context.vesselProfile.crewSize ?? '?'}, hasCitation=${Boolean(context.vesselProfile.documentedLimits.limitSourceCitation.trim())}).`
+    : context?.vesselContext
+      ? ` Vessel context: ${context.vesselContext}.`
+      : '';
+  const missionSummary = context?.missionContext
+    ? ` Mission Context: ${context.missionContext.departure.label}${context.missionContext.destination ? ` -> ${context.missionContext.destination.label}` : ''}, purpose="${context.missionContext.missionPurpose || 'unspecified'}", window=${context.missionContext.departureTimeIso ?? '?'} to ${context.missionContext.expectedReturnTimeIso ?? '?'}.`
+    : '';
   const contextText = context
     ? `Active dashboard location: ${context.locationLabel} (${context.locationKind}${
         context.harbourId ? `, harbourId="${context.harbourId}"` : ''
       }, lat=${context.latitude.toFixed(4)}, lon=${context.longitude.toFixed(4)}). Units: ${
         context.unitSystem
-      }.${context.vesselContext ? ` Vessel context: ${context.vesselContext}.` : ''}`
+      }.${vesselSummary}${missionSummary}`
     : 'No active dashboard location provided.';
 
   return [
@@ -939,6 +948,7 @@ export async function runAutonomousPlanner({
   if (shouldRunVisualization(message, preCollabBreakdown.usableLiveCount)) postAgentJobs.push('visualization');
 
   let visualizationSpecs: VisualizationSpec[] = [];
+  let riskAssessment: VesselRiskAssessment | undefined;
 
   if (postAgentJobs.length > 0) {
     const postResults = await Promise.all(
@@ -956,7 +966,9 @@ export async function runAutonomousPlanner({
           requiresLiveData: analysis.requiresLiveData,
           missionLabel: missionLabelResolved,
           missionCoordinates: missionCoordsResolved,
-          requestedTimeWindow: analysis.timeWindow,
+          requestedTimeWindow: analysis.timeWindow ?? context?.missionContext?.departureTimeIso ?? null,
+          vesselProfile: context?.vesselProfile ?? null,
+          missionContext: context?.missionContext ?? null,
         })
       )
     );
@@ -964,6 +976,9 @@ export async function runAutonomousPlanner({
       agentResults.push(r);
       if (r.agentId === 'visualization' && Array.isArray(r.output.specs)) {
         visualizationSpecs = r.output.specs as VisualizationSpec[];
+      }
+      if (r.agentId === 'risk_assessment' && r.output.riskAssessment) {
+        riskAssessment = r.output.riskAssessment as VesselRiskAssessment;
       }
     }
   }
@@ -1179,6 +1194,16 @@ export async function runAutonomousPlanner({
       agentFindings.length > 0
         ? `COLLABORATIVE AGENT FINDINGS:\n${JSON.stringify(agentFindings)}`
         : '',
+      riskAssessment
+        ? `VESSEL-SPECIFIC RISK ASSESSMENT (UNVALIDATED PROTOTYPE, NO SAFETY CLEARANCE):\n${JSON.stringify({
+            status: riskAssessment.status,
+            statusSummary: riskAssessment.statusSummary,
+            safetyClearanceIssued: false,
+            hazards: riskAssessment.hazards,
+            missingEvidence: riskAssessment.missingEvidence,
+            recommendedPrecautions: riskAssessment.recommendedPrecautions,
+          })}`
+        : '',
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -1251,6 +1276,7 @@ export async function runAutonomousPlanner({
     executionSummary,
     collaborationSummary,
     correlationReport,
+    riskAssessment,
     timestamp: new Date().toISOString(),
     model,
   };
