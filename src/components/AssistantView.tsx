@@ -16,6 +16,8 @@ import { formatCoordinates } from '../services/marineWeatherService';
 import type {
   AgentCollaborationSummary,
   AgentExecutionResult,
+  SpatialTemporalCorrelationReport,
+  VariableCoverageStatus,
 } from '../types/agents';
 import type {
   AssistantDetailLevel,
@@ -468,6 +470,264 @@ function AgentCollaborationPanel({
   );
 }
 
+const CORROBORATION_META: Record<
+  SpatialTemporalCorrelationReport['corroborationMode'],
+  { label: string; className: string }
+> = {
+  multi_source_corroborated: {
+    label: 'MULTI-SOURCE CORROBORATED',
+    className: 'text-[#0E7490] dark:text-[#38BDF8]',
+  },
+  single_source: {
+    label: 'SINGLE-SOURCE ANALYSIS',
+    className: 'text-[#0A5E7A] dark:text-[#7DD3FC]',
+  },
+  conflicting: {
+    label: 'CONFLICTING SOURCES',
+    className: 'text-[#B91C1C] dark:text-[#FCA5A5]',
+  },
+  none: {
+    label: 'NO LIVE EVIDENCE',
+    className: 'text-[#9A3412] dark:text-[#FDBA74]',
+  },
+};
+
+function variableStatusBadge(status: VariableCoverageStatus): {
+  label: string;
+  className: string;
+} {
+  switch (status) {
+    case 'corroborated_multi_source':
+      return { label: 'CORROBORATED', className: 'text-[#0E7490] dark:text-[#38BDF8]' };
+    case 'supported_single_source':
+      return { label: 'SINGLE SOURCE', className: 'text-[#0A5E7A] dark:text-[#7DD3FC]' };
+    case 'conflicting':
+      return { label: 'CONFLICTING', className: 'text-[#B91C1C] dark:text-[#FCA5A5]' };
+    case 'stale':
+      return { label: 'STALE', className: 'text-[#9A3412] dark:text-[#FDBA74]' };
+    case 'misaligned_time':
+      return { label: 'TIME MISALIGNED', className: 'text-[#9A3412] dark:text-[#FDBA74]' };
+    case 'spatial_mismatch':
+      return { label: 'FAR LOCATION', className: 'text-[#9A3412] dark:text-[#FDBA74]' };
+    case 'unavailable_feed':
+      return { label: 'UNAVAILABLE', className: 'text-[#9A3412] dark:text-[#FDBA74]' };
+    case 'missing':
+      return { label: 'MISSING', className: 'text-[#B91C1C] dark:text-[#FCA5A5]' };
+  }
+}
+
+function EvidenceCorrelationPanel({ report }: { report: SpatialTemporalCorrelationReport }) {
+  const [open, setOpen] = useState(false);
+  const meta = CORROBORATION_META[report.corroborationMode];
+
+  return (
+    <div className="mt-2.5 pt-2.5 border-t border-[#E3EAF0] dark:border-[#1A3449]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="inline-flex min-h-[36px] flex-wrap items-center gap-2 text-xs font-semibold text-[#0A5E7A] dark:text-[#38BDF8] hover:underline cursor-pointer text-left"
+      >
+        <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>
+          Evidence &amp; data correlation · {report.independentSourceCount} independent source
+          {report.independentSourceCount === 1 ? '' : 's'}
+          {report.duplicateRecordsExcluded > 0
+            ? ` · ${report.duplicateRecordsExcluded} dup excluded`
+            : ''}
+        </span>
+        <span className={`font-mono text-[11px] font-medium ${meta.className}`}>
+          {meta.label}
+        </span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
+          aria-hidden="true"
+        />
+      </button>
+
+      {open && (
+        <div className="mt-2.5 space-y-3 rounded-xl border border-[#E3EAF0] dark:border-[#162F44] bg-white dark:bg-[#06131F] p-3.5 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-[#425B70] dark:text-[#96B0C6]">
+            <p>
+              <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Mission window (IST):</strong>{' '}
+              {report.mission.displayWindowIst}
+            </p>
+            <p className="font-mono text-[11px] tabular-nums">
+              Tolerance: ±{report.mission.spatialToleranceKm} km · ±
+              {report.mission.temporalToleranceHours}h
+            </p>
+            <p>
+              <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Evaluated:</strong>{' '}
+              {report.evaluatedAtIst}
+              <span className="ml-1 font-mono text-[10px] opacity-75">
+                ({report.evaluatedAtUtc})
+              </span>
+            </p>
+            {report.mission.missionCoordinates && (
+              <p className="font-mono text-[11px] tabular-nums">
+                Mission: {report.mission.missionCoordinates.latitude.toFixed(4)}°,{' '}
+                {report.mission.missionCoordinates.longitude.toFixed(4)}°
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-x-4 gap-y-1 border-y border-[#E3EAF0] dark:border-[#162F44] py-2 font-mono text-[11px] text-[#425B70] dark:text-[#96B0C6] tabular-nums">
+            <span>Available: {report.completeness.available.length}</span>
+            <span>Missing: {report.completeness.missing.length}</span>
+            <span>Stale: {report.completeness.stale.length}</span>
+            <span>Time misaligned: {report.completeness.misaligned.length}</span>
+            <span>Spatial mismatch: {report.completeness.spatialMismatch.length}</span>
+            <span>Unavailable: {report.completeness.unavailable.length}</span>
+            <span>Conflicts: {report.conflicts.length}</span>
+          </div>
+
+          {report.requiredVariables.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+                Query-specific evidence requirements
+              </p>
+              <ul className="space-y-1">
+                {report.requiredVariables.map((req) => {
+                  const badge = variableStatusBadge(req.status);
+                  return (
+                    <li
+                      key={req.canonicalVariable}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E3EAF0] dark:border-[#162F44] bg-[#F8FAFC] dark:bg-[#081927] px-3 py-1.5"
+                    >
+                      <span className="text-[#0B1F33] dark:text-[#ECF3F8] font-medium">
+                        {req.label}
+                        {req.missingReason && (
+                          <span className="block text-[11px] font-normal text-[#526A7E] dark:text-[#7E9AB3]">
+                            {req.missingReason}
+                          </span>
+                        )}
+                      </span>
+                      <span className={`font-mono text-[10px] font-semibold ${badge.className}`}>
+                        {badge.label}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+
+          {report.correlatedObservations.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+                Correlated observations (normalized units · UTC &amp; IST)
+              </p>
+              <ul className="space-y-1.5">
+                {report.correlatedObservations.map((obs) => (
+                  <li
+                    key={`${obs.evidenceId}-${obs.canonicalVariable}`}
+                    className="rounded-lg border border-[#E3EAF0] dark:border-[#162F44] bg-[#F8FAFC] dark:bg-[#081927] px-3 py-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#0B1F33] dark:text-[#ECF3F8]">
+                        {obs.label}:{' '}
+                        <span className="font-mono tabular-nums">
+                          {obs.value} {obs.unit}
+                        </span>
+                        {obs.normalizedFromUnit && (
+                          <span className="ml-1.5 font-mono text-[10px] font-normal text-[#526A7E] dark:text-[#7E9AB3]">
+                            (from {obs.rawValue} {obs.rawUnit})
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono text-[10px] uppercase text-[#526A7E] dark:text-[#7E9AB3]">
+                        {obs.corroborationStatus.replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[#425B70] dark:text-[#96B0C6]">
+                      {obs.source} · provider: <span className="font-mono">{obs.providerKey}</span>
+                      {obs.spatialResolution ? ` · ${obs.spatialResolution}` : ''}
+                    </p>
+                    <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-[#526A7E] dark:text-[#7E9AB3] tabular-nums">
+                      {obs.temporal.displayTimeIst && (
+                        <span>
+                          {obs.temporal.primaryTimeKind === 'observation'
+                            ? 'Observed'
+                            : obs.temporal.primaryTimeKind === 'forecast_issue'
+                              ? 'Issued'
+                              : 'Valid'}
+                          : {obs.temporal.displayTimeIst}
+                        </span>
+                      )}
+                      {obs.temporal.primaryTimeUtc && (
+                        <span>UTC: {obs.temporal.primaryTimeUtc}</span>
+                      )}
+                      <span>Retrieved: {obs.temporal.retrievedAtUtc}</span>
+                      {obs.distanceFromMissionKm !== null && (
+                        <span>
+                          Dist: {obs.distanceFromMissionKm} km ({obs.distanceFromMissionNm} nm)
+                        </span>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {report.duplicateSources.length > 0 && (
+            <div className="rounded-lg border border-[#CBD8E3] dark:border-[#1E3B52] bg-[#F4F7F9] dark:bg-[#081927] p-2.5 space-y-1 text-[11px] text-[#425B70] dark:text-[#96B0C6]">
+              <p className="font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+                Same-provider duplicates excluded from independent corroboration
+              </p>
+              {report.duplicateSources.map((dup, i) => (
+                <p key={i}>
+                  {dup.variable} ({dup.providerKey}): kept {dup.keptSource}, excluded{' '}
+                  {dup.duplicateSource} as duplicate.
+                </p>
+              ))}
+            </div>
+          )}
+
+          {report.conflicts.length > 0 && (
+            <div className="rounded-lg border border-[#F5CBA7] dark:border-[#7C3A12] bg-[#FFF8F1] dark:bg-[#23140A] p-2.5 space-y-1 text-[11px] text-[#7C2D12] dark:text-[#FED7AA]">
+              <p className="font-bold text-[#9A3412] dark:text-[#FDBA74]">
+                Unresolved observation conflicts
+              </p>
+              {report.conflicts.map((c) => (
+                <p key={c.id}>
+                  <span className="font-mono uppercase text-[10px]">
+                    [{c.conflictKind.replace(/_/g, ' ')}]
+                  </span>{' '}
+                  {c.note}
+                </p>
+              ))}
+            </div>
+          )}
+
+          {report.trends.length > 0 && (
+            <div className="space-y-1">
+              <p className="font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+                Hourly forecast trends (from real series)
+              </p>
+              <ul className="space-y-0.5 text-[11px] text-[#425B70] dark:text-[#96B0C6]">
+                {report.trends.map((t) => (
+                  <li key={`${t.providerKey}-${t.canonicalVariable}`}>{t.summary}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {report.limitations.length > 0 && (
+            <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[#526A7E] dark:text-[#7E9AB3]">
+              {report.limitations.map((lim, i) => (
+                <li key={i}>{lim}</li>
+              ))}
+            </ul>
+          )}
+
+          <p className="text-[10px] text-[#6B8499] dark:text-[#63849F]">{report.disclaimer}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ExecutionSummaryPanel({ summary }: { summary: ExecutionSummary }) {
   const [open, setOpen] = useState(false);
   const meta = RUN_STATUS_META[summary.status];
@@ -816,6 +1076,8 @@ export function AssistantView({
           sources: payload.sources ?? [],
           executionSummary: payload.executionSummary,
           collaborationSummary: payload.collaborationSummary,
+          correlationReport:
+            payload.correlationReport ?? payload.collaborationSummary?.correlationReport,
         },
       ]);
     } catch (err) {
@@ -1120,6 +1382,14 @@ export function AssistantView({
                             {msg.toolsUsed.length === 1 ? '' : 's'}
                           </div>
                         )
+                      )}
+                      {(msg.correlationReport ?? msg.collaborationSummary?.correlationReport) && (
+                        <EvidenceCorrelationPanel
+                          report={
+                            (msg.correlationReport ??
+                              msg.collaborationSummary?.correlationReport)!
+                          }
+                        />
                       )}
                       {msg.sources && msg.sources.length > 0 && (
                         <p className="mt-2.5 text-[11px] text-[#526A7E] dark:text-[#7E9AB3]">

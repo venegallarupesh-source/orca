@@ -9,6 +9,12 @@ import type {
 import type { PlannerAllowedTool, PlannerTaskInputs } from '../types/assistant';
 import type { ExecutedToolResult } from './marineTools';
 import { classifyEvidenceFreshness, type EvidenceWorkspace } from './evidenceWorkspace';
+import {
+  bearingDeg,
+  buildTemporalMetadata,
+  haversineKm,
+  parseMissionTimeWindow,
+} from './spatialTemporalEngine';
 
 export type AgentToolRunner = (
   tool: PlannerAllowedTool,
@@ -27,6 +33,9 @@ export interface AgentExecutionContext {
   signal?: AbortSignal;
   userQuery: string;
   requiresLiveData: boolean;
+  missionLabel?: string | null;
+  missionCoordinates?: { latitude: number; longitude: number } | null;
+  requestedTimeWindow?: string | null;
 }
 
 export interface MarineAgentDefinition {
@@ -77,27 +86,6 @@ function extractCoordinates(
     return { latitude: loc.latitude, longitude: loc.longitude };
   }
   return null;
-}
-
-function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const r = 6371;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 2 * r * Math.asin(Math.min(1, Math.sqrt(a)));
-}
-
-function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const toDeg = (rad: number) => (rad * 180) / Math.PI;
-  const y = Math.sin(toRad(lon2 - lon1)) * Math.cos(toRad(lat2));
-  const x =
-    Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
-    Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(toRad(lon2 - lon1));
-  return Math.round((toDeg(Math.atan2(y, x)) + 360) % 360);
 }
 
 function makeBaseResult(
@@ -211,7 +199,24 @@ const weatherIntelligenceAgent: MarineAgentDefinition = {
         ? res.output.missingDataWarnings.filter((w): w is string => typeof w === 'string')
         : [];
       const forecastTime = typeof res.output.forecastTime === 'string' ? res.output.forecastTime : null;
-      const freshness = classifyEvidenceFreshness(forecastTime);
+      const sourceTimezone = typeof res.output.timezone === 'string' ? res.output.timezone : null;
+      const fetchedAtUtc =
+        typeof res.output.fetchedAtUtc === 'string' ? res.output.fetchedAtUtc : new Date().toISOString();
+      const missionWin = parseMissionTimeWindow(
+        ctx.requestedTimeWindow,
+        Date.now(),
+        ctx.missionLabel ?? null,
+        ctx.missionCoordinates ?? coords
+      );
+      const temporal = buildTemporalMetadata({
+        forecastValidTime: forecastTime,
+        retrievedAt: fetchedAtUtc,
+        sourceTimezone,
+      });
+      const freshness = classifyEvidenceFreshness(temporal.primaryTimeUtc, Date.now(), {
+        sourceTimezone,
+        missionWindow: missionWin,
+      });
 
       const observations: Record<string, unknown> = {
         windSpeedKn: current.windSpeedKn ?? null,
@@ -236,13 +241,18 @@ const weatherIntelligenceAgent: MarineAgentDefinition = {
         variableGroup: 'marine_weather',
         label: 'Open-Meteo Marine Weather',
         source: 'Open-Meteo Weather & Marine APIs (non-commercial tier, CC BY 4.0)',
+        providerKey: 'open-meteo',
+        modelFamily: 'open-meteo-forecast/marine',
+        spatialResolution: '~0.08°–0.1° (~8–11 km) hourly model grid',
         availability,
         freshness,
-        observedAt: forecastTime,
-        fetchedAt: typeof res.output.fetchedAtUtc === 'string' ? res.output.fetchedAtUtc : new Date().toISOString(),
+        observedAt: temporal.primaryTimeUtc,
+        fetchedAt: temporal.retrievedAtUtc,
+        temporal,
         coordinates: coords,
         units: {
           windSpeedKn: 'kn',
+          windDirectionDeg: '°',
           waveHeightM: 'm',
           wavePeriodS: 's',
           seaSurfaceTempC: '°C',
@@ -360,22 +370,44 @@ const oceanAnalyticsAgent: MarineAgentDefinition = {
           ? 'partial' // Chlorophyll-a & LAT port tide tables are unavailable
           : 'unavailable';
 
+      const sourceTimezone = typeof res.output.timezone === 'string' ? res.output.timezone : null;
+      const fetchedAtUtc =
+        typeof res.output.fetchedAtUtc === 'string' ? res.output.fetchedAtUtc : new Date().toISOString();
+      const missionWin = parseMissionTimeWindow(
+        ctx.requestedTimeWindow,
+        Date.now(),
+        ctx.missionLabel ?? null,
+        ctx.missionCoordinates ?? coords
+      );
+      const temporal = buildTemporalMetadata({
+        forecastValidTime: obsTime,
+        retrievedAt: fetchedAtUtc,
+        sourceTimezone,
+      });
+
       const ev = ctx.workspace.add({
         producerAgent: this.id,
         tool: 'get_ocean_intelligence',
         variableGroup: 'ocean_model',
         label: 'Open-Meteo Ocean Physics Model',
         source: 'Open-Meteo Marine Physics Model (non-commercial tier, CC BY 4.0)',
+        providerKey: 'open-meteo',
+        modelFamily: 'open-meteo-marine-physics',
+        spatialResolution: '~0.08° (~8 km) hourly ocean model grid',
         availability,
-        freshness: classifyEvidenceFreshness(obsTime),
-        observedAt: obsTime,
-        fetchedAt: typeof res.output.fetchedAtUtc === 'string' ? res.output.fetchedAtUtc : new Date().toISOString(),
+        freshness: classifyEvidenceFreshness(temporal.primaryTimeUtc, Date.now(), {
+          sourceTimezone,
+          missionWindow: missionWin,
+        }),
+        observedAt: temporal.primaryTimeUtc,
+        fetchedAt: temporal.retrievedAtUtc,
+        temporal,
         coordinates: coords,
         units: {
           seaSurfaceTempC: '°C',
           oceanCurrentSpeedKmh: 'km/h',
-          oceanCurrentHeadingDeg: '° (heading towards)',
-          seaLevelHeightMslM: 'm (MSL)',
+          oceanCurrentHeadingDeg: '°',
+          seaLevelHeightMslM: 'm',
         },
         uncertainty: 'Model resolution ~0.08° (~8 km); sea level is relative to Global MSL, NOT LAT chart datum.',
         relevantToLiveQuery: true,
@@ -458,9 +490,13 @@ const marineAdvisoriesAgent: MarineAgentDefinition = {
         variableGroup: 'pfz_advisory',
         label: 'INCOIS PFZ Advisory Status',
         source: 'INCOIS Official Portal Links (live API feed not connected)',
+        providerKey: 'incois',
         availability: isErr ? 'failed' : 'unavailable',
         freshness: 'unknown',
         observedAt: null,
+        forecastIssueTime: typeof res.output.issueDate === 'string' ? res.output.issueDate : null,
+        forecastValidTime: typeof res.output.validFrom === 'string' ? res.output.validFrom : null,
+        validUntil: typeof res.output.validUntil === 'string' ? res.output.validUntil : null,
         fetchedAt: new Date().toISOString(),
         coordinates: null,
         units: {},
@@ -607,8 +643,16 @@ const riskAssessmentAgent: MarineAgentDefinition = {
   async execute(ctx) {
     const startedAt = new Date().toISOString();
     const t0 = Date.now();
-    const breakdown = ctx.workspace.countEvidenceBreakdown();
-    const conflicts = ctx.workspace.detectConflicts();
+    const correlation = ctx.workspace.correlate({
+      userQuery: ctx.userQuery,
+      missionLabel: ctx.missionLabel,
+      missionCoordinates: ctx.missionCoordinates,
+      requestedTimeWindow: ctx.requestedTimeWindow,
+    });
+    const breakdown = ctx.workspace.countEvidenceBreakdown({
+      missionWindow: correlation.mission,
+    });
+    const conflicts = correlation.conflicts;
 
     // Strict gate: never generate risk-related recommendations from missing/insufficient evidence
     if (breakdown.usableLiveCount === 0) {
@@ -623,7 +667,7 @@ const riskAssessmentAgent: MarineAgentDefinition = {
         },
         summary: 'No risk assessment generated: zero usable live marine evidence records available.',
         evidenceIdsProduced: [],
-        uncertainty: 'Cannot assess sea state without fresh verified observations/forecasts.',
+        uncertainty: 'Cannot assess sea state without fresh, aligned verified observations/forecasts.',
         limitations: [
           'Validated vessel-specific risk models are not connected.',
           'Always verify official IMD/INCOIS bulletins and Coast Guard (1554 / VHF Ch 16).',
@@ -631,7 +675,7 @@ const riskAssessmentAgent: MarineAgentDefinition = {
       };
     }
 
-    const usable = ctx.workspace.getUsableLiveEvidence();
+    const usable = ctx.workspace.getUsableLiveEvidence({ missionWindow: correlation.mission });
     const factors: string[] = [];
     for (const r of usable) {
       if (typeof r.observations.windSpeedKn === 'number') {
@@ -658,13 +702,14 @@ const riskAssessmentAgent: MarineAgentDefinition = {
         assessmentStatus: hasCriticalConflict ? 'conflicting_evidence' : 'observations_only_no_clearance',
         safetyClearanceIssued: false,
         validatedVesselRiskModelConnected: false,
+        corroborationMode: correlation.corroborationMode,
         observedFactors: factors,
         missingOfficialFeeds: ['IMD live storm/cyclone warnings', 'Harbour signal flags', 'Validated vessel stability/risk model'],
         unresolvedConflicts: conflicts.map((c) => c.note),
       },
       summary: hasCriticalConflict
         ? `Paused risk notes due to ${conflicts.length} unresolved observation conflict(s). No safety clearance issued.`
-        : `Summarized ${factors.length} neutral model factor(s). No vessel risk rating or offshore safety clearance issued.`,
+        : `Summarized ${factors.length} neutral model factor(s) (${correlation.corroborationMode.replace(/_/g, ' ')}). No vessel risk rating or offshore safety clearance issued.`,
       evidenceIdsProduced: [],
       uncertainty: 'No validated vessel-type risk model or live cyclone warning feed connected.',
       limitations: [
@@ -778,12 +823,25 @@ const reportingAgent: MarineAgentDefinition = {
   async execute(ctx) {
     const startedAt = new Date().toISOString();
     const t0 = Date.now();
-    const breakdown = ctx.workspace.countEvidenceBreakdown();
-    const conflicts = ctx.workspace.detectConflicts();
+    const correlation = ctx.workspace.correlate({
+      userQuery: ctx.userQuery,
+      missionLabel: ctx.missionLabel,
+      missionCoordinates: ctx.missionCoordinates,
+      requestedTimeWindow: ctx.requestedTimeWindow,
+    });
+    const breakdown = ctx.workspace.countEvidenceBreakdown({
+      missionWindow: correlation.mission,
+    });
+    const conflicts = correlation.conflicts;
     const sources = ctx.workspace.getSources();
 
     const output = {
       evidenceBreakdown: breakdown,
+      corroborationMode: correlation.corroborationMode,
+      independentSourceCount: correlation.independentSourceCount,
+      duplicateRecordsExcluded: correlation.duplicateRecordsExcluded,
+      requiredVariablesSatisfied: correlation.requiredVariablesSatisfied,
+      completeness: correlation.completeness,
       conflicts,
       sources,
       requiresLiveData: ctx.requiresLiveData,
@@ -792,7 +850,12 @@ const reportingAgent: MarineAgentDefinition = {
     const status =
       ctx.requiresLiveData && breakdown.usableLiveCount === 0
         ? 'insufficient_evidence'
-        : conflicts.length > 0 || breakdown.unavailableCount > 0 || breakdown.failedCount > 0
+        : conflicts.length > 0 ||
+            !correlation.requiredVariablesSatisfied ||
+            breakdown.unavailableCount > 0 ||
+            breakdown.failedCount > 0 ||
+            breakdown.misalignedCount > 0 ||
+            breakdown.spatialMismatchCount > 0
           ? 'partial'
           : 'completed';
 
@@ -800,10 +863,11 @@ const reportingAgent: MarineAgentDefinition = {
       ...makeBaseResult(this, ctx, startedAt, t0),
       status,
       output,
-      summary: `Compiled ${breakdown.usableLiveCount} usable live evidence record(s), ${breakdown.unavailableCount} unavailable, ${breakdown.failedCount} failed, ${conflicts.length} conflict(s).`,
+      summary: `Compiled ${breakdown.usableLiveCount} usable live record(s) (${correlation.corroborationMode.replace(/_/g, ' ')}, ${correlation.independentSourceCount} independent source${correlation.independentSourceCount === 1 ? '' : 's'}, ${correlation.duplicateRecordsExcluded} duplicate excluded), ${conflicts.length} conflict(s).`,
       evidenceIdsProduced: [],
       uncertainty: 'Synthesis strictly constrained to verified workspace evidence.',
       limitations: [
+        ...correlation.limitations,
         'Prohibits fabricated forecasts, coordinates, or offshore safety clearance.',
       ],
     };

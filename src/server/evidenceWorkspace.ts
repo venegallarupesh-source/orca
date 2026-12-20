@@ -3,60 +3,77 @@ import type {
   EvidenceCountBreakdown,
   EvidenceFreshness,
   EvidenceRecord,
+  SpatialTemporalCorrelationReport,
+  SpatialTemporalMissionWindow,
+  TemporalMetadata,
 } from '../types/agents';
+import {
+  buildTemporalMetadata,
+  correlateEvidence,
+  DEFAULT_SPATIAL_TOLERANCE_KM,
+  evaluateTemporalValidity,
+  haversineKm,
+  inferProviderKey,
+  parseMissionTimeWindow,
+  type SpatialTemporalConfig,
+} from './spatialTemporalEngine';
 
-const FRESH_MAX_AGE_MS = 6 * 60 * 60 * 1000; // 6 hours
-const RECENT_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
-const CONFLICT_PROXIMITY_DEG = 0.5;
-
-const CONFLICT_THRESHOLDS: Record<string, { threshold: number; unit: string; label: string }> = {
-  seaSurfaceTempC: { threshold: 0.5, unit: '°C', label: 'Sea Surface Temperature' },
-  waveHeightM: { threshold: 0.2, unit: 'm', label: 'Wave Height' },
-  windSpeedKn: { threshold: 3.0, unit: 'kn', label: 'Wind Speed' },
-};
-
-/**
- * Classifies observation freshness safely.
- * Returns `unknown` when timestamp is missing/unparseable rather than assuming fresh.
- */
-export function classifyEvidenceFreshness(
-  observedAtIso: string | null,
-  nowMs: number = Date.now()
-): EvidenceFreshness {
-  if (!observedAtIso || observedAtIso.trim().length === 0) return 'unknown';
-  const trimmed = observedAtIso.trim();
-  // Open-Meteo local timestamps without offset (e.g. "2026-12-20T11:30") are parsed carefully
-  const hasZone = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(trimmed);
-  const parsed = Date.parse(hasZone ? trimmed : `${trimmed}Z`);
-  if (Number.isNaN(parsed)) return 'unknown';
-
-  const ageMs = nowMs - parsed;
-  // Allow modest timezone-offset skew (up to 14 hours ahead when offset wasn't provided)
-  if (!hasZone && ageMs < 0 && Math.abs(ageMs) <= 14 * 60 * 60 * 1000) {
-    return 'fresh';
-  }
-  if (ageMs < -2 * 60 * 60 * 1000) return 'fresh'; // Near-term forecast
-  if (ageMs <= FRESH_MAX_AGE_MS) return 'fresh';
-  if (ageMs <= RECENT_MAX_AGE_MS) return 'recent';
-  return 'stale';
+export interface AddEvidenceInput
+  extends Omit<EvidenceRecord, 'id' | 'providerKey' | 'temporal'> {
+  providerKey?: string;
+  temporal?: TemporalMetadata;
+  sourceTimezone?: string | null;
+  forecastIssueTime?: string | null;
+  forecastValidTime?: string | null;
+  validUntil?: string | null;
+  observationTime?: string | null;
 }
 
-function hasValidNumericObservation(observations: Record<string, unknown>, keys?: string[]): boolean {
+/**
+ * Classifies observation freshness safely using the Phase 9 spatial-temporal engine.
+ * - Missing, empty, or invalid timestamps strictly return 'unknown' (never 'fresh').
+ * - Future forecast timestamps are validated against the requested mission window
+ *   instead of automatically being classified as 'fresh'.
+ */
+export function classifyEvidenceFreshness(
+  observedAtIso: string | null | undefined,
+  nowMs: number = Date.now(),
+  options: {
+    sourceTimezone?: string | null;
+    missionWindow?: SpatialTemporalMissionWindow | null;
+    validUntilRaw?: string | null;
+    freshMaxAgeHours?: number;
+    recentMaxAgeHours?: number;
+    temporalToleranceHours?: number;
+  } = {}
+): EvidenceFreshness {
+  return evaluateTemporalValidity(observedAtIso, {
+    nowMs,
+    sourceTimezone: options.sourceTimezone,
+    missionWindow: options.missionWindow,
+    validUntilRaw: options.validUntilRaw,
+    freshMaxAgeHours: options.freshMaxAgeHours,
+    recentMaxAgeHours: options.recentMaxAgeHours,
+    temporalToleranceHours: options.temporalToleranceHours,
+  }).freshness;
+}
+
+function hasValidNumericObservation(
+  observations: Record<string, unknown>,
+  keys?: string[]
+): boolean {
   const entries = keys
     ? keys.map((k) => [k, observations[k]] as const)
     : Object.entries(observations);
   return entries.some(([, value]) => typeof value === 'number' && Number.isFinite(value));
 }
 
-function isNearCoordinate(
-  a: { latitude: number; longitude: number } | null,
-  b: { latitude: number; longitude: number } | null
-): boolean {
-  if (!a || !b) return false;
-  return (
-    Math.abs(a.latitude - b.latitude) <= CONFLICT_PROXIMITY_DEG &&
-    Math.abs(a.longitude - b.longitude) <= CONFLICT_PROXIMITY_DEG
-  );
+export interface EvidenceCheckOptions {
+  relevantKeys?: string[];
+  nowMs?: number;
+  missionWindow?: SpatialTemporalMissionWindow | null;
+  missionCoordinates?: { latitude: number; longitude: number } | null;
+  spatialToleranceKm?: number;
 }
 
 /**
@@ -67,11 +84,43 @@ export class EvidenceWorkspace {
   private readonly records: EvidenceRecord[] = [];
   private seq = 0;
 
-  add(record: Omit<EvidenceRecord, 'id'>): EvidenceRecord {
+  add(record: AddEvidenceInput): EvidenceRecord {
     this.seq += 1;
+    const providerKey = inferProviderKey(record.source, record.providerKey);
+    const temporal =
+      record.temporal ??
+      buildTemporalMetadata({
+        observationTime: record.observationTime ?? null,
+        forecastIssueTime: record.forecastIssueTime ?? null,
+        forecastValidTime: record.forecastValidTime ?? record.observedAt ?? null,
+        validUntil: record.validUntil ?? null,
+        retrievedAt: record.fetchedAt,
+        sourceTimezone: record.sourceTimezone ?? null,
+      });
+
+    // Normalize observedAt to UTC ISO when parseable; never keep garbage strings as valid timestamps
+    const observedAt = temporal.primaryTimeUtc;
+
+    // Enforce Phase 9 safety rule: missing/invalid timestamps can NEVER be marked fresh/recent
+    const freshness: EvidenceFreshness =
+      observedAt === null ? 'unknown' : record.freshness;
+
+    const {
+      sourceTimezone: _tz,
+      forecastIssueTime: _fi,
+      forecastValidTime: _fv,
+      validUntil: _vu,
+      observationTime: _ot,
+      ...rest
+    } = record;
+
     const saved: EvidenceRecord = {
-      ...record,
+      ...rest,
       id: `ev_${this.seq}`,
+      providerKey,
+      observedAt,
+      freshness,
+      temporal,
     };
     this.records.push(saved);
     return saved;
@@ -88,8 +137,25 @@ export class EvidenceWorkspace {
   getSources(): string[] {
     const out = new Set<string>();
     for (const r of this.records) {
-      if (r.availability === 'connected' || r.availability === 'partial' || r.availability === 'unavailable') {
+      if (
+        r.availability === 'connected' ||
+        r.availability === 'partial' ||
+        r.availability === 'unavailable'
+      ) {
         if (r.source) out.add(r.source);
+      }
+    }
+    return Array.from(out);
+  }
+
+  getDistinctProviderKeys(): string[] {
+    const out = new Set<string>();
+    for (const r of this.records) {
+      if (
+        r.relevantToLiveQuery &&
+        (r.availability === 'connected' || r.availability === 'partial')
+      ) {
+        out.add(r.providerKey);
       }
     }
     return Array.from(out);
@@ -97,41 +163,106 @@ export class EvidenceWorkspace {
 
   /**
    * Determines whether a single record represents genuinely usable live evidence.
-   * Unavailable, failed, skipped, stale, or non-live metadata records are strictly excluded.
-   * Partial records are accepted ONLY if they contain at least one valid numeric observation
-   * for the relevant live variables.
+   * Unavailable, failed, skipped, stale, unknown/invalid-timestamp, misaligned-window,
+   * spatial-mismatch, or non-live metadata records are strictly excluded.
    */
-  isUsableLiveRecord(record: EvidenceRecord, relevantKeys?: string[]): boolean {
+  isUsableLiveRecord(
+    record: EvidenceRecord,
+    optionsOrKeys?: string[] | EvidenceCheckOptions
+  ): boolean {
+    const opts: EvidenceCheckOptions = Array.isArray(optionsOrKeys)
+      ? { relevantKeys: optionsOrKeys }
+      : (optionsOrKeys ?? {});
+
     if (!record.relevantToLiveQuery) return false;
-    if (record.availability === 'unavailable' || record.availability === 'failed' || record.availability === 'skipped') {
+    if (
+      record.availability === 'unavailable' ||
+      record.availability === 'failed' ||
+      record.availability === 'skipped'
+    ) {
       return false;
     }
-    if (record.freshness === 'stale') {
+
+    const temporalCheck = evaluateTemporalValidity(
+      record.temporal.primaryTimeUtc ?? record.observedAt,
+      {
+        sourceTimezone: record.temporal.sourceTimezone,
+        nowMs: opts.nowMs,
+        missionWindow: opts.missionWindow,
+        validUntilRaw: record.temporal.validUntilUtc,
+      }
+    );
+
+    if (
+      record.freshness === 'stale' ||
+      record.freshness === 'unknown' ||
+      temporalCheck.freshness === 'stale' ||
+      temporalCheck.freshness === 'unknown'
+    ) {
       return false;
     }
-    if (record.availability === 'partial') {
-      return hasValidNumericObservation(record.observations, relevantKeys);
+
+    if (temporalCheck.timeAlignment === 'misaligned') {
+      return false;
     }
-    return hasValidNumericObservation(record.observations, relevantKeys);
+
+    const spatialTol =
+      opts.spatialToleranceKm ??
+      opts.missionWindow?.spatialToleranceKm ??
+      DEFAULT_SPATIAL_TOLERANCE_KM;
+    const missionCoords =
+      opts.missionCoordinates ?? opts.missionWindow?.missionCoordinates ?? null;
+    if (missionCoords && record.coordinates) {
+      const distKm = haversineKm(
+        missionCoords.latitude,
+        missionCoords.longitude,
+        record.coordinates.latitude,
+        record.coordinates.longitude
+      );
+      if (distKm > spatialTol) {
+        return false;
+      }
+    }
+
+    return hasValidNumericObservation(record.observations, opts.relevantKeys);
   }
 
-  getUsableLiveEvidence(relevantKeys?: string[]): EvidenceRecord[] {
-    return this.records.filter((r) => this.isUsableLiveRecord(r, relevantKeys));
+  getUsableLiveEvidence(
+    optionsOrKeys?: string[] | EvidenceCheckOptions
+  ): EvidenceRecord[] {
+    return this.records.filter((r) => this.isUsableLiveRecord(r, optionsOrKeys));
   }
 
   /**
-   * Fixes usableLiveEvidenceCount so unavailable, failed, skipped, stale,
-   * irrelevant metadata, or empty partial responses never count as usable live evidence.
+   * Produces an accurate breakdown of evidence usability, strictly separating
+   * usable live, stale, unknown-timestamp, misaligned-window, spatial-mismatch,
+   * unavailable, failed, skipped, rejected partial, and irrelevant records.
    */
-  countEvidenceBreakdown(relevantKeys?: string[]): EvidenceCountBreakdown {
+  countEvidenceBreakdown(
+    optionsOrKeys?: string[] | EvidenceCheckOptions
+  ): EvidenceCountBreakdown {
+    const opts: EvidenceCheckOptions = Array.isArray(optionsOrKeys)
+      ? { relevantKeys: optionsOrKeys }
+      : (optionsOrKeys ?? {});
+
     let usableLiveCount = 0;
     let partialAcceptedCount = 0;
     let partialRejectedCount = 0;
     let staleCount = 0;
+    let unknownTimeCount = 0;
+    let misalignedCount = 0;
+    let spatialMismatchCount = 0;
     let unavailableCount = 0;
     let failedCount = 0;
     let skippedCount = 0;
     let irrelevantCount = 0;
+
+    const spatialTol =
+      opts.spatialToleranceKm ??
+      opts.missionWindow?.spatialToleranceKm ??
+      DEFAULT_SPATIAL_TOLERANCE_KM;
+    const missionCoords =
+      opts.missionCoordinates ?? opts.missionWindow?.missionCoordinates ?? null;
 
     for (const r of this.records) {
       if (!r.relevantToLiveQuery) {
@@ -150,20 +281,46 @@ export class EvidenceWorkspace {
         unavailableCount += 1;
         continue;
       }
-      if (r.freshness === 'stale') {
+
+      const temporalCheck = evaluateTemporalValidity(
+        r.temporal.primaryTimeUtc ?? r.observedAt,
+        {
+          sourceTimezone: r.temporal.sourceTimezone,
+          nowMs: opts.nowMs,
+          missionWindow: opts.missionWindow,
+          validUntilRaw: r.temporal.validUntilUtc,
+        }
+      );
+
+      if (r.freshness === 'stale' || temporalCheck.freshness === 'stale') {
         staleCount += 1;
         continue;
       }
-      if (r.availability === 'partial') {
-        if (hasValidNumericObservation(r.observations, relevantKeys)) {
-          partialAcceptedCount += 1;
-          usableLiveCount += 1;
-        } else {
-          partialRejectedCount += 1;
-        }
+      if (r.freshness === 'unknown' || temporalCheck.freshness === 'unknown') {
+        unknownTimeCount += 1;
         continue;
       }
-      if (hasValidNumericObservation(r.observations, relevantKeys)) {
+      if (temporalCheck.timeAlignment === 'misaligned') {
+        misalignedCount += 1;
+        continue;
+      }
+      if (missionCoords && r.coordinates) {
+        const distKm = haversineKm(
+          missionCoords.latitude,
+          missionCoords.longitude,
+          r.coordinates.latitude,
+          r.coordinates.longitude
+        );
+        if (distKm > spatialTol) {
+          spatialMismatchCount += 1;
+          continue;
+        }
+      }
+
+      if (hasValidNumericObservation(r.observations, opts.relevantKeys)) {
+        if (r.availability === 'partial') {
+          partialAcceptedCount += 1;
+        }
         usableLiveCount += 1;
       } else {
         partialRejectedCount += 1;
@@ -176,6 +333,9 @@ export class EvidenceWorkspace {
       partialAcceptedCount,
       partialRejectedCount,
       staleCount,
+      unknownTimeCount,
+      misalignedCount,
+      spatialMismatchCount,
       unavailableCount,
       failedCount,
       skippedCount,
@@ -184,81 +344,57 @@ export class EvidenceWorkspace {
   }
 
   /**
-   * Detects conflicting numeric observations across independent live evidence records
-   * for nearby coordinates (e.g., SST mismatch > 0.5 °C between two feeds).
+   * Runs the full Phase 9 multi-source spatial-temporal correlation engine
+   * across all records in the workspace.
    */
-  detectConflicts(): EvidenceConflict[] {
-    const conflicts: EvidenceConflict[] = [];
-    const liveCandidates = this.records.filter(
-      (r) =>
-        r.relevantToLiveQuery &&
-        (r.availability === 'connected' || r.availability === 'partial') &&
-        r.freshness !== 'stale'
-    );
+  correlate(params: {
+    userQuery: string;
+    missionLabel?: string | null;
+    missionCoordinates?: { latitude: number; longitude: number } | null;
+    requestedTimeWindow?: string | null;
+    nowMs?: number;
+    config?: SpatialTemporalConfig;
+  }): SpatialTemporalCorrelationReport {
+    return correlateEvidence({
+      records: this.records,
+      userQuery: params.userQuery,
+      missionLabel: params.missionLabel,
+      missionCoordinates: params.missionCoordinates,
+      requestedTimeWindow: params.requestedTimeWindow,
+      nowMs: params.nowMs,
+      config: params.config,
+    });
+  }
 
-    let conflictIdx = 0;
+  /**
+   * Detects conflicting numeric observations using normalized units, spatial/temporal
+   * matching tolerances, and provider provenance deduplication.
+   */
+  detectConflicts(options?: {
+    missionWindow?: SpatialTemporalMissionWindow | null;
+    spatialToleranceKm?: number;
+    nowMs?: number;
+  }): EvidenceConflict[] {
+    const window =
+      options?.missionWindow ??
+      parseMissionTimeWindow(
+        null,
+        options?.nowMs ?? Date.now(),
+        null,
+        null,
+        options?.spatialToleranceKm ? { spatialToleranceKm: options.spatialToleranceKm } : {}
+      );
 
-    for (const [varKey, meta] of Object.entries(CONFLICT_THRESHOLDS)) {
-      const observations = liveCandidates
-        .map((r) => ({
-          record: r,
-          value: r.observations[varKey],
-        }))
-        .filter(
-          (entry): entry is { record: EvidenceRecord; value: number } =>
-            typeof entry.value === 'number' && Number.isFinite(entry.value)
-        );
-
-      for (let i = 0; i < observations.length; i++) {
-        for (let j = i + 1; j < observations.length; j++) {
-          const a = observations[i];
-          const b = observations[j];
-          // Skip identical record pairs or distant locations
-          if (a.record.id === b.record.id) continue;
-          if (
-            a.record.coordinates &&
-            b.record.coordinates &&
-            !isNearCoordinate(a.record.coordinates, b.record.coordinates)
-          ) {
-            continue;
-          }
-          const delta = Math.abs(a.value - b.value);
-          if (delta > meta.threshold) {
-            conflictIdx += 1;
-            const locLabel = a.record.coordinates
-              ? `${a.record.coordinates.latitude.toFixed(2)}°, ${a.record.coordinates.longitude.toFixed(2)}°`
-              : a.record.label;
-            conflicts.push({
-              id: `conflict_${conflictIdx}`,
-              variable: meta.label,
-              unit: meta.unit,
-              locationLabel: locLabel,
-              records: [
-                {
-                  evidenceId: a.record.id,
-                  agentId: a.record.producerAgent,
-                  source: a.record.source,
-                  value: Number(a.value.toFixed(2)),
-                  observedAt: a.record.observedAt,
-                },
-                {
-                  evidenceId: b.record.id,
-                  agentId: b.record.producerAgent,
-                  source: b.record.source,
-                  value: Number(b.value.toFixed(2)),
-                  observedAt: b.record.observedAt,
-                },
-              ],
-              delta: Number(delta.toFixed(2)),
-              threshold: meta.threshold,
-              resolutionStatus: 'unresolved',
-              note: `${meta.label} differs by ${delta.toFixed(2)} ${meta.unit} (exceeds tolerance ${meta.threshold} ${meta.unit}) between ${a.record.source} and ${b.record.source}.`,
-            });
-          }
-        }
-      }
-    }
-
-    return conflicts;
+    return correlateEvidence({
+      records: this.records,
+      userQuery: '',
+      missionCoordinates: window.missionCoordinates,
+      requestedTimeWindow: window.rawText,
+      nowMs: options?.nowMs,
+      config: {
+        spatialToleranceKm: options?.spatialToleranceKm ?? window.spatialToleranceKm,
+        temporalToleranceHours: window.temporalToleranceHours,
+      },
+    }).conflicts;
   }
 }

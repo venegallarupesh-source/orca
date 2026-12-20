@@ -1,4 +1,8 @@
-import type { AgentCatalogEntry, AgentCollaborationSummary } from './agents';
+import type {
+  AgentCatalogEntry,
+  AgentCollaborationSummary,
+  SpatialTemporalCorrelationReport,
+} from './agents';
 
 export type AssistantDetailLevel = 'simple' | 'detailed';
 
@@ -128,6 +132,7 @@ export interface AssistantMessage {
   sources?: string[];
   executionSummary?: ExecutionSummary;
   collaborationSummary?: AgentCollaborationSummary;
+  correlationReport?: SpatialTemporalCorrelationReport;
   error?: boolean;
 }
 
@@ -160,6 +165,7 @@ export interface AssistantResponsePayload {
   sources: string[];
   executionSummary?: ExecutionSummary;
   collaborationSummary?: AgentCollaborationSummary;
+  correlationReport?: SpatialTemporalCorrelationReport;
   timestamp: string;
   model: string;
 }

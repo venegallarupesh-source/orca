@@ -24,6 +24,11 @@ import { AGENT_REGISTRY, getAgentIdForTool } from './agentRegistry';
 import { EvidenceWorkspace } from './evidenceWorkspace';
 import { executeMarineTool, type ExecutedToolResult } from './marineTools';
 import {
+  CANONICAL_VARIABLES,
+  extractRequiredVariables,
+  type SpatialTemporalConfig,
+} from './spatialTemporalEngine';
+import {
   ALLOWED_PLANNER_TOOLS,
   parseJsonObject,
   PLANNER_LIMITS,
@@ -59,6 +64,7 @@ export interface RunAutonomousPlannerParams {
   llmInvoke: LlmInvoker;
   toolExecute?: ToolExecutor;
   workspace?: EvidenceWorkspace;
+  spatialTemporalConfig?: SpatialTemporalConfig;
 }
 
 function createAbortError(message = 'Request cancelled.'): DOMException {
@@ -271,11 +277,13 @@ function buildSynthesisSystemPrompt(
     'CRITICAL GROUNDING RULES:',
     '1. Base EVERY numeric claim, condition, coordinate, timestamp, conflict, and URL strictly on the VERIFIED MULTI-AGENT EVIDENCE JSON provided below. Do NOT invent forecasts, wave heights, SST, currents, chlorophyll-a values, tide timings, fishing coordinates, routes, geofences, or official warnings.',
     '2. If any observation CONFLICTS are listed, explicitly report the conflict as unresolved—do not silently choose one value.',
-    '3. If Risk Assessment reports insufficient_evidence or notes no validated vessel risk model, NEVER generate a risk rating or safety recommendation.',
-    '4. If Route Planning or Geospatial geofencing reports unavailable, explicitly state it is not connected yet.',
-    '5. Include data source names, forecast/observation timestamps (with timezone), units, and resolution/uncertainty notes.',
-    '6. NEVER declare offshore conditions definitively "safe" or "clear for fishing/departure". Remind users to confirm official IMD/INCOIS bulletins, harbour signals, and Coast Guard guidance (1554 / VHF Ch 16).',
-    '7. Keep formatting clean (short paragraphs, bullet lists, clickable official URLs, no raw HTML). Do NOT expose internal task IDs or hidden planning steps in your prose.',
+    '3. Explicitly state whether findings are single-source analysis or genuinely corroborated by multiple independent providers. Never present same-provider duplicates as independent corroboration.',
+    '4. If any query-specific REQUIRED VARIABLES are missing, stale, misaligned, spatially mismatched, or from an unavailable feed, state that clearly—never treat temperature as evidence for wave height or other missing variables.',
+    '5. If Risk Assessment reports insufficient_evidence or notes no validated vessel risk model, NEVER generate a risk rating or safety recommendation.',
+    '6. If Route Planning or Geospatial geofencing reports unavailable, explicitly state it is not connected yet.',
+    '7. Display timestamps in local Indian Standard Time (IST, UTC+05:30) and note UTC when helpful, clearly distinguishing forecast valid time from retrieval time. Include units, spatial resolution, and uncertainty notes.',
+    '8. NEVER declare offshore conditions definitively "safe" or "clear for fishing/departure", and NEVER invent confidence percentages. Remind users to confirm official IMD/INCOIS bulletins, harbour signals, and Coast Guard guidance (1554 / VHF Ch 16).',
+    '9. Keep formatting clean (short paragraphs, bullet lists, clickable official URLs, no raw HTML). Do NOT expose internal task IDs or hidden planning steps in your prose.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -359,6 +367,7 @@ export async function runAutonomousPlanner({
   llmInvoke,
   toolExecute = executeMarineTool,
   workspace = new EvidenceWorkspace(),
+  spatialTemporalConfig,
 }: RunAutonomousPlannerParams): Promise<AssistantResponsePayload> {
   const startedAtMs = Date.now();
   const planId = `plan_${crypto.randomBytes(4).toString('hex')}`;
@@ -596,6 +605,12 @@ export async function runAutonomousPlanner({
           }
 
           const resolvedInputs = resolveTaskInputsFromWorkspace(task, workspace);
+          const missionCoords =
+            resolvedInputs.latitude !== undefined && resolvedInputs.longitude !== undefined
+              ? { latitude: resolvedInputs.latitude, longitude: resolvedInputs.longitude }
+              : context
+                ? { latitude: context.latitude, longitude: context.longitude }
+                : null;
           const result = await agentDef.execute({
             taskId: task.id,
             wave: waveNum,
@@ -607,6 +622,9 @@ export async function runAutonomousPlanner({
             signal,
             userQuery: message,
             requiresLiveData: analysis.requiresLiveData,
+            missionLabel: analysis.requestedLocation ?? context?.locationLabel ?? null,
+            missionCoordinates: missionCoords,
+            requestedTimeWindow: analysis.timeWindow,
           });
 
           statusByTaskId.set(task.id, result.status);
@@ -788,6 +806,61 @@ export async function runAutonomousPlanner({
     await executeAgentWaves([followTask], [[followTask.id]], 2, analysis, req.requestingAgent);
   }
 
+  // --- STAGE 2C: Bounded spatial-temporal retrieval when essential query variables are missing ---
+  if (
+    analysis.requiresLiveData &&
+    toolCallsUsed < limits.maxToolCalls &&
+    Date.now() < deadlineMs - 3000
+  ) {
+    const missionCoordsBase =
+      context ? { latitude: context.latitude, longitude: context.longitude } : null;
+    const preCheck = workspace.correlate({
+      userQuery: message,
+      missionLabel: analysis.requestedLocation ?? context?.locationLabel ?? null,
+      missionCoordinates: missionCoordsBase,
+      requestedTimeWindow: analysis.timeWindow,
+      config: spatialTemporalConfig,
+    });
+    const toolsAlreadyRun = new Set(taskRecords.map((t) => t.tool));
+    const missingRequired = preCheck.requiredVariables.filter((v) => v.status === 'missing');
+    const knownLocationInputs =
+      taskRecords.find(
+        (t) => t.inputs.harbourId || (t.inputs.latitude !== undefined && t.inputs.longitude !== undefined)
+      )?.inputs ??
+      (context?.harbourId
+        ? { harbourId: context.harbourId }
+        : context
+          ? { latitude: context.latitude, longitude: context.longitude }
+          : null);
+
+    if (missingRequired.length > 0 && knownLocationInputs) {
+      for (const miss of missingRequired) {
+        if (toolCallsUsed >= limits.maxToolCalls) break;
+        const spec = CANONICAL_VARIABLES[miss.canonicalVariable];
+        if (!spec || spec.unavailableFeed) continue;
+        const candidateTool = spec.preferredTools.find((t) => !toolsAlreadyRun.has(t));
+        if (!candidateTool) continue;
+
+        toolsAlreadyRun.add(candidateTool);
+        followUpRequestsExecuted += 1;
+        notes.push(
+          `Reasoning engine requested bounded follow-up via ${candidateTool} to obtain missing variable "${miss.label}".`
+        );
+        const autoFollowTask: PlannerTaskStep = {
+          id: `fu_req_${followUpRequestsExecuted}`,
+          tool: candidateTool,
+          label: `Follow-up for ${miss.label}`,
+          purpose: `Obtain missing query-required variable: ${miss.label}`,
+          dependsOn: [],
+          inputs: knownLocationInputs,
+          expectedOutput: miss.label,
+        };
+        tasksPlannedCount += 1;
+        await executeAgentWaves([autoFollowTask], [[autoFollowTask.id]], 2, analysis, 'reasoning_engine');
+      }
+    }
+  }
+
   // --- STAGE 3: Bounded autonomous replanning on fixable failures ---
   const failedTasks = taskRecords.filter((t) => t.status === 'failed');
   if (
@@ -846,7 +919,15 @@ export async function runAutonomousPlanner({
   }
 
   // --- STAGE 4: Deterministic Post-Evidence Collaborative Agents (zero extra LLM calls) ---
-  const preCollabBreakdown = workspace.countEvidenceBreakdown();
+  const missionCoordsResolved =
+    workspace.getAll().find((r) => r.relevantToLiveQuery && r.coordinates !== null)?.coordinates ??
+    (context ? { latitude: context.latitude, longitude: context.longitude } : null);
+  const missionLabelResolved = analysis.requestedLocation ?? context?.locationLabel ?? null;
+
+  const preCollabBreakdown = workspace.countEvidenceBreakdown({
+    missionCoordinates: missionCoordsResolved,
+    spatialToleranceKm: spatialTemporalConfig?.spatialToleranceKm,
+  });
   const postWaveNum =
     agentResults.reduce((max, r) => Math.max(max, r.wave), 0) + 1;
   const collectedTaskIds = taskRecords.map((t) => t.id);
@@ -873,6 +954,9 @@ export async function runAutonomousPlanner({
           signal,
           userQuery: message,
           requiresLiveData: analysis.requiresLiveData,
+          missionLabel: missionLabelResolved,
+          missionCoordinates: missionCoordsResolved,
+          requestedTimeWindow: analysis.timeWindow,
         })
       )
     );
@@ -896,18 +980,48 @@ export async function runAutonomousPlanner({
     signal,
     userQuery: message,
     requiresLiveData: analysis.requiresLiveData,
+    missionLabel: missionLabelResolved,
+    missionCoordinates: missionCoordsResolved,
+    requestedTimeWindow: analysis.timeWindow,
   });
   agentResults.push(reportingResult);
 
-  // --- Authoritative evidence & conflict tally (fixes Phase 7 usableLiveEvidenceCount bug!) ---
-  const evidenceBreakdown = workspace.countEvidenceBreakdown();
-  const conflicts = workspace.detectConflicts();
+  // --- Authoritative Phase 9 Spatial-Temporal Correlation & Evidence Completeness ---
+  const correlationReport = workspace.correlate({
+    userQuery: message,
+    missionLabel: missionLabelResolved,
+    missionCoordinates: missionCoordsResolved,
+    requestedTimeWindow: analysis.timeWindow,
+    config: spatialTemporalConfig,
+  });
+  const evidenceBreakdown = workspace.countEvidenceBreakdown({
+    missionWindow: correlationReport.mission,
+  });
+  const conflicts = correlationReport.conflicts;
   const evidenceSources = workspace.getSources();
 
   if (conflicts.length > 0) {
     notes.push(
       `Detected ${conflicts.length} unresolved observation conflict(s) across workspace sources.`
     );
+  }
+  if (correlationReport.duplicateRecordsExcluded > 0) {
+    notes.push(
+      `Excluded ${correlationReport.duplicateRecordsExcluded} duplicate observation(s) from the same underlying provider.`
+    );
+  }
+  if (
+    correlationReport.requiredVariables.length > 0 &&
+    !correlationReport.requiredVariablesSatisfied
+  ) {
+    const unmet = correlationReport.requiredVariables
+      .filter(
+        (v) =>
+          v.status !== 'supported_single_source' &&
+          v.status !== 'corroborated_multi_source'
+      )
+      .map((v) => `${v.label} (${v.status.replace(/_/g, ' ')})`);
+    notes.push(`Unmet required query variables: ${unmet.join(', ')}.`);
   }
 
   const tasksSucceeded = taskRecords.filter((r) => r.status === 'completed').length;
@@ -919,6 +1033,10 @@ export async function runAutonomousPlanner({
 
   const onlyStaleData =
     evidenceBreakdown.usableLiveCount === 0 && evidenceBreakdown.staleCount > 0;
+  const onlyMisalignedOrSpatialMismatch =
+    evidenceBreakdown.usableLiveCount === 0 &&
+    evidenceBreakdown.staleCount === 0 &&
+    (evidenceBreakdown.misalignedCount > 0 || evidenceBreakdown.spatialMismatchCount > 0);
   const onlyFailedLiveData =
     analysis.requiresLiveData &&
     evidenceBreakdown.usableLiveCount === 0 &&
@@ -928,21 +1046,40 @@ export async function runAutonomousPlanner({
     analysis.requiresLiveData &&
     evidenceBreakdown.usableLiveCount === 0 &&
     evidenceBreakdown.unavailableCount === 0 &&
-    evidenceBreakdown.staleCount === 0;
+    evidenceBreakdown.staleCount === 0 &&
+    !onlyMisalignedOrSpatialMismatch;
+
+  const requiredSpecs = extractRequiredVariables(message);
+  const hasAnyConnectedRequiredVar = correlationReport.requiredVariables.some(
+    (v) =>
+      v.status === 'supported_single_source' ||
+      v.status === 'corroborated_multi_source' ||
+      v.status === 'conflicting'
+  );
+  const allRequiredLiveVarsUnavailableFeed =
+    requiredSpecs.length > 0 &&
+    correlationReport.requiredVariables.every((v) => v.status === 'unavailable_feed');
 
   let runStatus: ExecutionRunStatus = 'completed';
   if (budgetExhausted && evidenceBreakdown.usableLiveCount === 0) {
     runStatus = 'budget_exhausted';
   } else if (onlyFailedLiveData) {
     runStatus = 'tool_failure';
-  } else if (onlyStaleData || liveQueryWithoutAnyEvidence) {
+  } else if (
+    onlyStaleData ||
+    onlyMisalignedOrSpatialMismatch ||
+    liveQueryWithoutAnyEvidence ||
+    (requiredSpecs.length > 0 && !correlationReport.requiredVariablesSatisfied)
+  ) {
     runStatus = 'partial';
   } else if (
     conflicts.length > 0 ||
     tasksFailed > 0 ||
     tasksPartial > 0 ||
     tasksUnavailable > 0 ||
-    evidenceBreakdown.unavailableCount > 0
+    evidenceBreakdown.unavailableCount > 0 ||
+    evidenceBreakdown.misalignedCount > 0 ||
+    evidenceBreakdown.spatialMismatchCount > 0
   ) {
     runStatus = 'partial';
   }
@@ -952,11 +1089,19 @@ export async function runAutonomousPlanner({
       ? 'tool_failure'
       : runStatus === 'budget_exhausted'
         ? 'budget_exhausted'
-        : onlyStaleData || (analysis.requiresLiveData && evidenceBreakdown.usableLiveCount === 0 && evidenceBreakdown.unavailableCount === 0)
+        : onlyStaleData ||
+            onlyMisalignedOrSpatialMismatch ||
+            (analysis.requiresLiveData &&
+              evidenceBreakdown.usableLiveCount === 0 &&
+              evidenceBreakdown.unavailableCount === 0) ||
+            (analysis.requiresLiveData &&
+              requiredSpecs.length > 0 &&
+              !hasAnyConnectedRequiredVar &&
+              !allRequiredLiveVarsUnavailableFeed)
           ? 'insufficient_evidence'
           : runStatus;
 
-  // --- STAGE 5: Grounded synthesis (with strict no-fabrication failure/stale guard) ---
+  // --- STAGE 5: Grounded synthesis (with strict no-fabrication failure/stale/mismatch guard) ---
   let finalReply = '';
   if (onlyFailedLiveData || liveQueryWithoutAnyEvidence) {
     notes.push('Refused to generate live data-backed response because zero usable live evidence was returned.');
@@ -969,6 +1114,9 @@ export async function runAutonomousPlanner({
   } else if (onlyStaleData) {
     notes.push('Refused to generate current-condition or risk guidance from stale evidence (>24h old).');
     finalReply = buildInsufficientEvidenceResponse(analysis, taskRecords, 'stale', notes);
+  } else if (onlyMisalignedOrSpatialMismatch) {
+    notes.push('Refused to answer live request because available records were outside the requested mission time window or spatial matching tolerance.');
+    finalReply = buildInsufficientEvidenceResponse(analysis, taskRecords, 'empty', notes);
   } else if (llmCallsUsed >= limits.maxLlmCalls) {
     budgetExhausted = true;
     runStatus = evidenceBreakdown.usableLiveCount > 0 ? 'partial' : 'budget_exhausted';
@@ -1012,6 +1160,18 @@ export async function runAutonomousPlanner({
       `User question: ${message.trim()}`,
       `Detected analysis: ${JSON.stringify(analysis)}`,
       `Evidence breakdown: ${JSON.stringify(evidenceBreakdown)}`,
+      `SPATIAL-TEMPORAL CORRELATION REPORT:\n${JSON.stringify({
+        mission: correlationReport.mission,
+        corroborationMode: correlationReport.corroborationMode,
+        independentSourceCount: correlationReport.independentSourceCount,
+        distinctProviders: correlationReport.distinctProviders,
+        duplicateRecordsExcluded: correlationReport.duplicateRecordsExcluded,
+        requiredVariablesSatisfied: correlationReport.requiredVariablesSatisfied,
+        requiredVariables: correlationReport.requiredVariables,
+        completeness: correlationReport.completeness,
+        trends: correlationReport.trends.map((t) => t.summary),
+        limitations: correlationReport.limitations,
+      })}`,
       conflicts.length > 0
         ? `UNRESOLVED OBSERVATION CONFLICTS:\n${JSON.stringify(conflicts)}`
         : 'Unresolved observation conflicts: none.',
@@ -1079,6 +1239,7 @@ export async function runAutonomousPlanner({
     followUpRequestsExecuted,
     agents: agentResults,
     visualizationSpecs,
+    correlationReport,
     notes,
   };
 
@@ -1089,6 +1250,7 @@ export async function runAutonomousPlanner({
     sources: evidenceSources,
     executionSummary,
     collaborationSummary,
+    correlationReport,
     timestamp: new Date().toISOString(),
     model,
   };
