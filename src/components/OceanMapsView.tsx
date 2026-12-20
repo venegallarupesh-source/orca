@@ -7,11 +7,13 @@ import {
   ArrowLeft,
   ArrowRight,
   Crosshair,
+  Fish,
   Info,
   Maximize2,
   RefreshCw,
 } from 'lucide-react';
 import { INDIAN_HARBOURS } from '../data/platformContent';
+import { VERIFIED_PFZ_ZONES } from '../services/pfzAdvisoryService';
 import {
   DATA_SOURCE_LICENSE_NOTE,
   degreesToCompass,
@@ -273,6 +275,32 @@ export function OceanMapsView({
       markers[harbour.id] = marker;
     }
     harbourMarkersRef.current = markers;
+
+    // Plot official PFZ zone coordinates ONLY when genuine verified records exist.
+    // VERIFIED_PFZ_ZONES stays empty until authorized INCOIS live access is configured.
+    for (const zone of VERIFIED_PFZ_ZONES) {
+      const zoneMarker = L.circleMarker([zone.latitude, zone.longitude], {
+        radius: 9,
+        color: '#0A5E7A',
+        fillColor: '#38BDF8',
+        fillOpacity: 0.45,
+        weight: 2,
+      });
+      const zoneEl = document.createElement('div');
+      const zTitle = document.createElement('p');
+      zTitle.textContent = `${zone.label} (Official PFZ)`;
+      zTitle.style.margin = '0';
+      zTitle.style.fontWeight = '700';
+      zTitle.style.fontSize = '13px';
+      const zMeta = document.createElement('p');
+      zMeta.textContent = `Valid until: ${zone.validUntil} · ${zone.sourceName}`;
+      zMeta.style.margin = '4px 0 0';
+      zMeta.style.fontSize = '11px';
+      zoneEl.appendChild(zTitle);
+      zoneEl.appendChild(zMeta);
+      zoneMarker.bindPopup(zoneEl);
+      zoneMarker.addTo(map);
+    }
 
     // Click anywhere on the map to select a custom point and fetch its marine forecast
     map.on('click', (event: L.LeafletMouseEvent) => {
@@ -610,6 +638,26 @@ export function OceanMapsView({
                 </option>
               ))}
             </select>
+          </div>
+          {/* Official PFZ Status Link */}
+          <div className="rounded-2xl border border-[#D8E2EA] dark:border-[#1A3449] bg-white dark:bg-[#0B1E2E] p-5">
+            <p className="flex items-center gap-2 text-sm font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+              <Fish className="h-4 w-4 text-[#0A5E7A] dark:text-[#38BDF8]" aria-hidden="true" />
+              Official Fishing Zones (PFZ)
+            </p>
+            <p className="mt-1.5 text-xs leading-relaxed text-[#526A7E] dark:text-[#8CA8C0]">
+              {VERIFIED_PFZ_ZONES.length > 0
+                ? `${VERIFIED_PFZ_ZONES.length} verified INCOIS zone(s) plotted.`
+                : 'No PFZ zones plotted on map yet—authorized live INCOIS coordinate feed is unavailable.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => onNavigate('pfz')}
+              className="mt-3.5 inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#CBD8E3] dark:border-[#24445E] hover:bg-[#EDF3F7] dark:hover:bg-[#122C42] px-4 text-xs font-bold text-[#0B1F33] dark:text-[#ECF3F8] cursor-pointer"
+            >
+              Open INCOIS PFZ advisories
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
           </div>
         </aside>
       </div>

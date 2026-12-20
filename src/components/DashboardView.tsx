@@ -4,6 +4,7 @@ import {
   Check,
   CloudRain,
   Compass,
+  Fish,
   Map,
   MessageSquare,
   RotateCcw,
@@ -53,6 +54,7 @@ const QUICK_MODULES: Array<{
 }> = [
   { id: 'weather', title: 'Marine Weather', status: 'Live Open-Meteo feed', Icon: CloudRain },
   { id: 'maps', title: 'Ocean Maps', status: 'Interactive OSM map', Icon: Map },
+  { id: 'pfz', title: 'Fishing Zones (PFZ)', status: 'Official INCOIS links', Icon: Fish },
   { id: 'planning', title: 'Mission Planning', status: 'Local log active', Icon: Compass },
   { id: 'assistant', title: 'AI Assistant', status: 'Not connected', Icon: MessageSquare },
   { id: 'safety', title: 'Safety Advisories', status: 'Helplines & checklist', Icon: ShieldAlert },
@@ -196,7 +198,7 @@ export function DashboardView({
         >
           Workspace sections
         </h2>
-        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {QUICK_MODULES.map(({ id, title, status, Icon }) => (
             <button
               key={id}

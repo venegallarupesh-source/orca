@@ -12,6 +12,7 @@ const FOOTER_LINKS: Array<{ id: AppView; label: string }> = [
   { id: 'dashboard', label: 'Fishermen Dashboard' },
   { id: 'weather', label: 'Marine Weather' },
   { id: 'maps', label: 'Ocean Maps' },
+  { id: 'pfz', label: 'Fishing Zones (PFZ)' },
   { id: 'planning', label: 'Mission Planning' },
   { id: 'assistant', label: 'AI Assistant' },
   { id: 'safety', label: 'Safety Advisories' },

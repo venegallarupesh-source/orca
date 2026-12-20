@@ -5,6 +5,7 @@ import { Header } from './components/Header';
 import { HomeView } from './components/HomeView';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { OceanMapsView } from './components/OceanMapsView';
+import { PfzView } from './components/PfzView';
 import {
   AssistantView,
   MarineWeatherView,
@@ -303,6 +304,14 @@ export default function App() {
             gpsError={weather.gpsError}
             onRefreshWeather={weather.refresh}
             unitSystem={unitSystem}
+          />
+        )}
+
+        {currentView === 'pfz' && (
+          <PfzView
+            onNavigate={handleNavigate}
+            selectedHarbourId={selectedHarbourId}
+            onSelectHarbour={handleSelectHarbour}
           />
         )}
 

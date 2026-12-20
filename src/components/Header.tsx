@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   CloudRain,
   Compass,
+  Fish,
   LayoutDashboard,
   Map,
   Menu,
@@ -38,6 +39,7 @@ const DRAWER_ITEMS: Array<{
   { id: 'dashboard', label: 'Fishermen Dashboard', subtitle: 'Quick launch, checklist & harbour', Icon: LayoutDashboard },
   { id: 'weather', label: 'Marine Weather', subtitle: 'Open-Meteo marine feed', Icon: CloudRain },
   { id: 'maps', label: 'Ocean Maps', subtitle: 'Interactive OSM map (prototype)', Icon: Map },
+  { id: 'pfz', label: 'Fishing Zones (PFZ)', subtitle: 'Official INCOIS portal access', Icon: Fish },
   { id: 'planning', label: 'Mission Planning', subtitle: 'Local trip notes active', Icon: Compass },
   { id: 'assistant', label: 'AI Assistant', subtitle: 'Not connected · Static guide', Icon: MessageSquare },
   { id: 'safety', label: 'Safety Advisories', subtitle: 'Helplines & gear checklist', Icon: ShieldAlert },

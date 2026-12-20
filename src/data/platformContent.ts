@@ -6,16 +6,22 @@ export const HARBOUR_SAFETY_IMAGE = '/src/assets/images/harbour_dawn_safety_1797
 export const MISSION_PLANNING_IMAGE = '/src/assets/images/mission_planning_desk_1797743924752.jpg';
 
 export const INDIAN_HARBOURS: HarbourOption[] = [
-  { id: 'veraval', name: 'Veraval Fishing Harbour', state: 'Gujarat', basin: 'Arabian Sea', latitude: 20.9019, longitude: 70.3755 },
-  { id: 'sassoon', name: 'Sassoon Dock, Mumbai', state: 'Maharashtra', basin: 'Arabian Sea', latitude: 18.9116, longitude: 72.8261 },
-  { id: 'malim', name: 'Malim Jetty, Panaji', state: 'Goa', basin: 'Arabian Sea', latitude: 15.5052, longitude: 73.8339 },
-  { id: 'mangaluru', name: 'Mangaluru Old Port', state: 'Karnataka', basin: 'Arabian Sea', latitude: 12.8483, longitude: 74.8364 },
-  { id: 'kochi', name: 'Thoppumpady, Kochi', state: 'Kerala', basin: 'Arabian Sea', latitude: 9.9387, longitude: 76.2624 },
-  { id: 'kasimedu', name: 'Kasimedu, Chennai', state: 'Tamil Nadu', basin: 'Bay of Bengal', latitude: 13.1236, longitude: 80.2998 },
-  { id: 'vizag', name: 'Visakhapatnam Fishing Harbour', state: 'Andhra Pradesh', basin: 'Bay of Bengal', latitude: 17.6958, longitude: 83.3025 },
-  { id: 'paradip', name: 'Paradip Fishing Harbour', state: 'Odisha', basin: 'Bay of Bengal', latitude: 20.2777, longitude: 86.6928 },
-  { id: 'digha', name: 'Shankarpur / Digha', state: 'West Bengal', basin: 'Bay of Bengal', latitude: 21.6391, longitude: 87.5741 },
-  { id: 'port-blair', name: 'Junglighat, Port Blair', state: 'Andaman & Nicobar', basin: 'Andaman Sea', latitude: 11.6619, longitude: 92.7305 },
+  // Andhra Pradesh priority coastal fishing regions
+  { id: 'vizag', name: 'Visakhapatnam Fishing Harbour', state: 'Andhra Pradesh', basin: 'Bay of Bengal', latitude: 17.6958, longitude: 83.3025, pfzSector: 'North Andhra Pradesh', priorityRegion: 'andhra-pradesh' },
+  { id: 'kakinada', name: 'Kakinada Fishing Harbour', state: 'Andhra Pradesh', basin: 'Bay of Bengal', latitude: 16.9313, longitude: 82.3058, pfzSector: 'North Andhra Pradesh', priorityRegion: 'andhra-pradesh' },
+  { id: 'machilipatnam', name: 'Machilipatnam / Gilakaladindi', state: 'Andhra Pradesh', basin: 'Bay of Bengal', latitude: 16.1468, longitude: 81.1623, pfzSector: 'South Andhra Pradesh', priorityRegion: 'andhra-pradesh' },
+  { id: 'nizampatnam', name: 'Nizampatnam Fishing Harbour', state: 'Andhra Pradesh', basin: 'Bay of Bengal', latitude: 15.8840, longitude: 80.6387, pfzSector: 'South Andhra Pradesh', priorityRegion: 'andhra-pradesh' },
+  { id: 'krishnapatnam', name: 'Krishnapatnam Port', state: 'Andhra Pradesh', basin: 'Bay of Bengal', latitude: 14.2500, longitude: 80.1333, pfzSector: 'South Andhra Pradesh', priorityRegion: 'andhra-pradesh' },
+  // Other Indian coastal harbours
+  { id: 'veraval', name: 'Veraval Fishing Harbour', state: 'Gujarat', basin: 'Arabian Sea', latitude: 20.9019, longitude: 70.3755, pfzSector: 'Gujarat' },
+  { id: 'sassoon', name: 'Sassoon Dock, Mumbai', state: 'Maharashtra', basin: 'Arabian Sea', latitude: 18.9116, longitude: 72.8261, pfzSector: 'Maharashtra' },
+  { id: 'malim', name: 'Malim Jetty, Panaji', state: 'Goa', basin: 'Arabian Sea', latitude: 15.5052, longitude: 73.8339, pfzSector: 'Goa' },
+  { id: 'mangaluru', name: 'Mangaluru Old Port', state: 'Karnataka', basin: 'Arabian Sea', latitude: 12.8483, longitude: 74.8364, pfzSector: 'Karnataka' },
+  { id: 'kochi', name: 'Thoppumpady, Kochi', state: 'Kerala', basin: 'Arabian Sea', latitude: 9.9387, longitude: 76.2624, pfzSector: 'Kerala' },
+  { id: 'kasimedu', name: 'Kasimedu, Chennai', state: 'Tamil Nadu', basin: 'Bay of Bengal', latitude: 13.1236, longitude: 80.2998, pfzSector: 'North Tamil Nadu' },
+  { id: 'paradip', name: 'Paradip Fishing Harbour', state: 'Odisha', basin: 'Bay of Bengal', latitude: 20.2777, longitude: 86.6928, pfzSector: 'Odisha' },
+  { id: 'digha', name: 'Shankarpur / Digha', state: 'West Bengal', basin: 'Bay of Bengal', latitude: 21.6391, longitude: 87.5741, pfzSector: 'West Bengal' },
+  { id: 'port-blair', name: 'Junglighat, Port Blair', state: 'Andaman & Nicobar', basin: 'Andaman Sea', latitude: 11.6619, longitude: 92.7305, pfzSector: 'Andaman & Nicobar Islands' },
 ];
 
 export const PLATFORM_MODULES: ModuleCardDef[] = [

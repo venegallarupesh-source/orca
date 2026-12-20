@@ -3,6 +3,7 @@ export type AppView =
   | 'dashboard'
   | 'weather'
   | 'maps'
+  | 'pfz'
   | 'planning'
   | 'assistant'
   | 'safety';
@@ -18,6 +19,42 @@ export interface HarbourOption {
   basin: 'Arabian Sea' | 'Bay of Bengal' | 'Andaman Sea';
   latitude: number;
   longitude: number;
+  pfzSector: string;
+  priorityRegion?: 'andhra-pradesh';
+}
+
+export type PfzAdvisoryStatus = 'current' | 'expired' | 'unavailable';
+
+export interface PfzZoneCoordinate {
+  id: string;
+  label: string;
+  latitude: number;
+  longitude: number;
+  sector: string;
+  issueDate: string;
+  validUntil: string;
+  sourceName: string;
+}
+
+export interface PfzAdvisoryRecord {
+  harbourId: string;
+  sector: string;
+  sourceName: string;
+  status: PfzAdvisoryStatus;
+  statusReason: string;
+  issueDate: string | null;
+  validFrom: string | null;
+  validUntil: string | null;
+  zones: PfzZoneCoordinate[];
+  checkedAt: string;
+}
+
+export interface OfficialPfzLink {
+  id: string;
+  title: string;
+  description: string;
+  url: string;
+  typeLabel: string;
 }
 
 export type ActiveLocation =
