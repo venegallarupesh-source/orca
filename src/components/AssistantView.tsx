@@ -18,7 +18,8 @@ import type {
   AssistantMessage,
   AssistantResponsePayload,
   AssistantStatusResponse,
-  AssistantToolTrace,
+  ExecutedTaskRecord,
+  ExecutionSummary,
 } from '../types/assistant';
 import type { ActiveLocation, AppView, UnitSystem } from '../types/navigation';
 import { ConnectionNotice } from './ConnectionNotice';
@@ -176,9 +177,55 @@ function readStoredMessages(): AssistantMessage[] {
   }
 }
 
-function ToolTraceList({ tools }: { tools: AssistantToolTrace[] }) {
+const RUN_STATUS_META: Record<
+  ExecutionSummary['status'],
+  { label: string; className: string }
+> = {
+  completed: {
+    label: 'COMPLETED',
+    className: 'text-[#0E7490] dark:text-[#38BDF8]',
+  },
+  partial: {
+    label: 'PARTIAL DATA',
+    className: 'text-[#9A3412] dark:text-[#FDBA74]',
+  },
+  needs_clarification: {
+    label: 'CLARIFICATION NEEDED',
+    className: 'text-[#0A5E7A] dark:text-[#7DD3FC]',
+  },
+  tool_failure: {
+    label: 'TOOL FAILURE',
+    className: 'text-[#B91C1C] dark:text-[#FCA5A5]',
+  },
+  budget_exhausted: {
+    label: 'BUDGET REACHED',
+    className: 'text-[#9A3412] dark:text-[#FDBA74]',
+  },
+};
+
+function taskStatusBadge(status: ExecutedTaskRecord['status']): {
+  label: string;
+  className: string;
+} {
+  switch (status) {
+    case 'completed':
+      return { label: 'OK', className: 'text-[#0E7490] dark:text-[#38BDF8]' };
+    case 'partial':
+      return { label: 'PARTIAL', className: 'text-[#9A3412] dark:text-[#FDBA74]' };
+    case 'unavailable':
+      return { label: 'UNAVAILABLE', className: 'text-[#9A3412] dark:text-[#FDBA74]' };
+    case 'failed':
+      return { label: 'FAILED', className: 'text-[#B91C1C] dark:text-[#FCA5A5]' };
+    case 'skipped':
+      return { label: 'SKIPPED', className: 'text-[#526A7E] dark:text-[#7E9AB3]' };
+    default:
+      return { label: status.toUpperCase(), className: 'text-[#526A7E] dark:text-[#7E9AB3]' };
+  }
+}
+
+function ExecutionSummaryPanel({ summary }: { summary: ExecutionSummary }) {
   const [open, setOpen] = useState(false);
-  if (tools.length === 0) return null;
+  const meta = RUN_STATUS_META[summary.status];
 
   return (
     <div className="mt-3 pt-3 border-t border-[#E3EAF0] dark:border-[#1A3449]">
@@ -186,52 +233,128 @@ function ToolTraceList({ tools }: { tools: AssistantToolTrace[] }) {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="inline-flex min-h-[36px] items-center gap-2 text-xs font-semibold text-[#0A5E7A] dark:text-[#38BDF8] hover:underline cursor-pointer"
+        className="inline-flex min-h-[36px] flex-wrap items-center gap-2 text-xs font-semibold text-[#0A5E7A] dark:text-[#38BDF8] hover:underline cursor-pointer text-left"
       >
-        <Database className="h-3.5 w-3.5" aria-hidden="true" />
-        Checked {tools.length} data source{tools.length === 1 ? '' : 's'}
+        <Database className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>
+          Execution summary · {summary.tasksExecuted} task{summary.tasksExecuted === 1 ? '' : 's'}
+          {summary.replanCount > 0 ? ` · ${summary.replanCount} replan` : ''}
+        </span>
+        <span className={`font-mono text-[11px] font-medium ${meta.className}`}>
+          {meta.label}
+        </span>
         <ChevronDown
-          className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
+          className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
           aria-hidden="true"
         />
       </button>
 
       {open && (
-        <ul className="mt-2 space-y-2">
-          {tools.map((trace, i) => (
-            <li
-              key={`${trace.tool}-${i}`}
-              className="rounded-xl border border-[#E3EAF0] dark:border-[#162F44] bg-[#F8FAFC] dark:bg-[#081927] px-3.5 py-2.5 text-xs"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-[#0B1F33] dark:text-[#ECF3F8]">
-                  {trace.label}
-                </span>
-                <span
-                  className={`font-mono text-[11px] font-medium ${
-                    trace.status === 'ok'
-                      ? 'text-[#0E7490] dark:text-[#38BDF8]'
-                      : trace.status === 'unavailable'
-                        ? 'text-[#9A3412] dark:text-[#FDBA74]'
-                        : 'text-[#B91C1C] dark:text-[#FCA5A5]'
-                  }`}
-                >
-                  {trace.status === 'ok'
-                    ? 'CONNECTED'
-                    : trace.status === 'unavailable'
-                      ? 'UNAVAILABLE'
-                      : 'ERROR'}
-                </span>
-              </div>
-              <p className="mt-1 text-[#425B70] dark:text-[#96B0C6]">{trace.summary}</p>
-              {trace.timestamp && (
-                <p className="mt-1 font-mono text-[11px] text-[#526A7E] dark:text-[#7E9AB3] tabular-nums">
-                  Time: {trace.timestamp}
-                </p>
-              )}
-            </li>
-          ))}
-        </ul>
+        <div className="mt-2.5 space-y-3 rounded-xl border border-[#E3EAF0] dark:border-[#162F44] bg-white dark:bg-[#06131F] p-3.5 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-[#425B70] dark:text-[#96B0C6]">
+            <p>
+              <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Intent:</strong>{' '}
+              {summary.intent}
+            </p>
+            <p className="font-mono text-[11px] tabular-nums">
+              Plan {summary.planId} · {(summary.totalDurationMs / 1000).toFixed(2)}s
+            </p>
+            {summary.requestedLocation && (
+              <p>
+                <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Location:</strong>{' '}
+                {summary.requestedLocation}
+              </p>
+            )}
+            {summary.timeWindow && (
+              <p>
+                <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Window:</strong>{' '}
+                {summary.timeWindow}
+              </p>
+            )}
+            {summary.missionPurpose && (
+              <p>
+                <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Purpose:</strong>{' '}
+                {summary.missionPurpose}
+              </p>
+            )}
+            {summary.vesselContext && (
+              <p>
+                <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Vessel:</strong>{' '}
+                {summary.vesselContext}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-x-4 gap-y-1 border-y border-[#E3EAF0] dark:border-[#162F44] py-2 font-mono text-[11px] text-[#425B70] dark:text-[#96B0C6] tabular-nums">
+            <span>
+              Tasks: {summary.tasksSucceeded} ok · {summary.tasksPartial} partial ·{' '}
+              {summary.tasksUnavailable} unavail · {summary.tasksFailed} fail
+              {summary.tasksSkipped > 0 ? ` · ${summary.tasksSkipped} skip` : ''}
+            </span>
+            <span>
+              Budget: {summary.llmCallsUsed}/{summary.maxLlmCalls} AI calls ·{' '}
+              {summary.toolCallsUsed}/{summary.maxToolCalls} tool calls
+            </span>
+            {summary.replanCount > 0 && <span>Replans: {summary.replanCount}</span>}
+          </div>
+
+          {summary.tasks.length > 0 && (
+            <ul className="space-y-2">
+              {summary.tasks.map((task) => {
+                const badge = taskStatusBadge(task.status);
+                return (
+                  <li
+                    key={`${task.id}-${task.round}`}
+                    className="rounded-lg border border-[#E3EAF0] dark:border-[#162F44] bg-[#F8FAFC] dark:bg-[#081927] px-3 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#0B1F33] dark:text-[#ECF3F8]">
+                        {task.label}
+                        <span className="ml-2 font-mono text-[10px] font-normal text-[#526A7E] dark:text-[#7E9AB3]">
+                          wave {task.wave}
+                          {task.dependsOn.length > 0 ? ` · after ${task.dependsOn.join(', ')}` : ''}
+                          {task.replannedFrom ? ` · replan of ${task.replannedFrom}` : ''}
+                        </span>
+                      </span>
+                      <span className={`font-mono text-[11px] font-medium ${badge.className}`}>
+                        {badge.label}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[#425B70] dark:text-[#96B0C6]">{task.summary}</p>
+                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-[#526A7E] dark:text-[#7E9AB3] tabular-nums">
+                      <span>{task.durationMs} ms</span>
+                      {task.coordinates && (
+                        <span>
+                          {task.coordinates.latitude.toFixed(4)}°,{' '}
+                          {task.coordinates.longitude.toFixed(4)}°
+                        </span>
+                      )}
+                      {task.timestamp && <span>Data time: {task.timestamp}</span>}
+                    </div>
+                    {task.error && (
+                      <p className="mt-1 text-[#B91C1C] dark:text-[#FCA5A5]">
+                        Error: {task.error}
+                      </p>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {summary.notes.length > 0 && (
+            <div className="space-y-1 text-[11px] text-[#526A7E] dark:text-[#7E9AB3]">
+              {summary.notes.map((n, i) => (
+                <p key={i}>Note: {n}</p>
+              ))}
+            </div>
+          )}
+
+          <p className="text-[10px] text-[#6B8499] dark:text-[#63849F]">
+            Shows factual executed steps and validated tool outcomes only; hidden model reasoning
+            is not exposed.
+          </p>
+        </div>
       )}
     </div>
   );
@@ -446,6 +569,7 @@ export function AssistantView({
           detailLevel: payload.detailLevel || detailLevel,
           toolsUsed: payload.toolsUsed ?? [],
           sources: payload.sources ?? [],
+          executionSummary: payload.executionSummary,
         },
       ]);
     } catch (err) {
@@ -521,6 +645,15 @@ export function AssistantView({
             description="The assistant backend is running, but GEMINI_API_KEY is not configured in server secrets. Live replies are unavailable and no simulated answers will be generated."
           />
         )}
+        {status && status.configured && status.authStatus === 'failed' && (
+          <ConnectionNotice
+            title="AI key configured, authentication failed"
+            description={
+              status.authMessage ||
+              'GEMINI_API_KEY is present on the server, but API authentication or model access failed.'
+            }
+          />
+        )}
         {statusError && (
           <ConnectionNotice
             title="Assistant backend unreachable"
@@ -567,6 +700,22 @@ export function AssistantView({
                   ))}
                 </ul>
               </div>
+              <p className="md:col-span-2 text-[#526A7E] dark:text-[#7E9AB3]">
+                Model: <span className="font-mono">{status.model}</span> · Auth:{' '}
+                <span className="font-mono">
+                  {status.authStatus === 'verified'
+                    ? 'verified'
+                    : status.authStatus === 'failed'
+                      ? 'failed'
+                      : status.authStatus === 'unconfigured'
+                        ? 'key missing'
+                        : 'unchecked'}
+                </span>
+                {' · '}Planner limits: {status.plannerLimits.maxTasks} tasks,{' '}
+                {status.plannerLimits.maxToolCalls} tool calls,{' '}
+                {status.plannerLimits.maxReplanRounds} replan,{' '}
+                {status.plannerLimits.maxLlmCalls} AI calls max.
+              </p>
               <p className="md:col-span-2 text-[#526A7E] dark:text-[#7E9AB3]">
                 Supported languages: {status.supportedLanguages.join(' · ')}. Conversation history
                 stays only in your browser&apos;s local storage and is not stored on the server.
@@ -706,8 +855,16 @@ export function AssistantView({
                   ) : (
                     <>
                       <FormattedAssistantText text={msg.text} />
-                      {msg.toolsUsed && msg.toolsUsed.length > 0 && (
-                        <ToolTraceList tools={msg.toolsUsed} />
+                      {msg.executionSummary ? (
+                        <ExecutionSummaryPanel summary={msg.executionSummary} />
+                      ) : (
+                        msg.toolsUsed &&
+                        msg.toolsUsed.length > 0 && (
+                          <div className="mt-3 pt-3 border-t border-[#E3EAF0] dark:border-[#1A3449] text-xs text-[#526A7E] dark:text-[#7E9AB3]">
+                            Checked {msg.toolsUsed.length} data source
+                            {msg.toolsUsed.length === 1 ? '' : 's'}
+                          </div>
+                        )
                       )}
                       {msg.sources && msg.sources.length > 0 && (
                         <p className="mt-2.5 text-[11px] text-[#526A7E] dark:text-[#7E9AB3]">

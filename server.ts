@@ -9,10 +9,12 @@ import type {
   AssistantStatusResponse,
 } from './src/types/assistant';
 import {
-  GEMINI_MODEL,
+  getConfiguredModel,
+  getGeminiAuthState,
   isGeminiConfigured,
   runMarineAssistant,
 } from './src/server/geminiAssistant';
+import { PLANNER_LIMITS } from './src/server/planSchema';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -98,10 +100,15 @@ async function createApp() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '100kb' }));
 
-  app.get('/api/assistant/status', (_req: Request, res: Response) => {
+  app.get('/api/assistant/status', async (req: Request, res: Response) => {
+    const forceVerify = req.query.verify === '1';
+    const auth = await getGeminiAuthState(forceVerify);
     const status: AssistantStatusResponse = {
-      configured: isGeminiConfigured(),
-      model: GEMINI_MODEL,
+      configured: auth.configured,
+      authStatus: auth.authStatus,
+      modelAvailable: auth.modelAvailable,
+      authMessage: auth.authMessage,
+      model: auth.model || getConfiguredModel(),
       prototype: true,
       supportedLanguages: [
         'English',
@@ -122,6 +129,7 @@ async function createApp() {
         'Official Indian Port Tide Tables (LAT datum API not connected)',
         'Live Cyclone & Rough-Sea Warning Feed (not connected)',
       ],
+      plannerLimits: PLANNER_LIMITS,
     };
     res.setHeader('Cache-Control', 'no-store');
     res.json(status);
