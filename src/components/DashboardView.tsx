@@ -58,7 +58,7 @@ const QUICK_MODULES: Array<{
   { id: 'ocean', title: 'Ocean Intelligence', status: 'SST, currents & MSL', Icon: Waves },
   { id: 'pfz', title: 'Fishing Zones (PFZ)', status: 'Official INCOIS links', Icon: Fish },
   { id: 'planning', title: 'Mission Planning', status: 'Local log active', Icon: Compass },
-  { id: 'assistant', title: 'AI Assistant', status: 'Not connected', Icon: MessageSquare },
+  { id: 'assistant', title: 'AI Assistant', status: 'Live multilingual chat', Icon: MessageSquare },
   { id: 'safety', title: 'Safety Advisories', status: 'Helplines & checklist', Icon: ShieldAlert },
 ];
 
@@ -132,7 +132,7 @@ export function DashboardView({
       <div className="mt-8">
         <ConnectionNotice
           title="Non-commercial prototype · Remaining modules pending"
-          description="Marine Weather uses Open-Meteo (non-commercial tier) and Ocean Maps uses OpenStreetMap prototype tiles (not for navigation). Automated routing, live cyclone warnings, and the AI Assistant are not connected yet."
+          description="Marine Weather uses Open-Meteo (non-commercial tier), Ocean Maps uses OpenStreetMap prototype tiles (not for navigation), and the AI Assistant queries connected feeds server-side. Automated routing, live PFZ coordinates, chlorophyll-a, and live cyclone warnings remain unavailable."
         />
       </div>
 

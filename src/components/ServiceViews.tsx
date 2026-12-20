@@ -2,8 +2,6 @@ import { useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   Check,
-  ChevronDown,
-  MessageSquareOff,
   Phone,
   RotateCcw,
   Trash2,
@@ -14,7 +12,6 @@ import {
   INDIAN_HARBOURS,
   MISSION_PLANNING_IMAGE,
   SAFETY_CHECKLIST_ITEMS,
-  STATIC_REFERENCE_TOPICS,
 } from '../data/platformContent';
 import {
   degreesToCompass,
@@ -504,118 +501,6 @@ export function MissionPlanningView({
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-/* ---------------- AI ASSISTANT ---------------- */
-
-interface AssistantViewProps {
-  onNavigate: (view: AppView) => void;
-}
-
-export function AssistantView({ onNavigate }: AssistantViewProps) {
-  const [openTopicId, setOpenTopicId] = useState<string>(STATIC_REFERENCE_TOPICS[0].id);
-
-  return (
-    <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
-      <BackBar onNavigate={onNavigate} />
-
-      <div className="mt-4 pb-8 border-b border-[#D8E2EA] dark:border-[#162F44]">
-        <p className="text-sm font-semibold text-[#0A5E7A] dark:text-[#38BDF8]">
-          04 · AI Assistant
-        </p>
-        <h1 className="mt-1.5 font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#0B1F33] dark:text-[#ECF3F8]">
-          Maritime briefing assistant
-        </h1>
-        <p className="mt-2 max-w-2xl text-sm sm:text-base text-[#425B70] dark:text-[#96B0C6]">
-          Planned plain-language interface for weather briefings and trip questions in future
-          phases.
-        </p>
-      </div>
-
-      <div className="mt-8">
-        <ConnectionNotice
-          title="AI Assistant service not connected"
-          description="Live chat, automated weather summaries, and personalized predictions are disabled in this foundation phase. Below you will find static general seamanship reference notes only."
-        />
-      </div>
-
-      {/* Disabled composer clearly reflecting unconnected status */}
-      <div className="mt-8 rounded-2xl border border-[#D8E2EA] dark:border-[#1A3449] bg-white dark:bg-[#0B1E2E] p-6">
-        <div className="flex items-start gap-3">
-          <MessageSquareOff
-            className="mt-0.5 h-5 w-5 shrink-0 text-[#6B8499] dark:text-[#7E9AB3]"
-            aria-hidden="true"
-          />
-          <div>
-            <h2 className="font-display text-lg font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
-              Live message box (offline)
-            </h2>
-            <p className="mt-1 text-sm text-[#526A7E] dark:text-[#8CA8C0]">
-              Messaging will turn on once the assistant backend and verified ocean data feeds are
-              connected.
-            </p>
-          </div>
-        </div>
-        <div className="mt-4 flex flex-col sm:flex-row gap-3">
-          <input
-            type="text"
-            disabled
-            placeholder="AI Assistant is not connected in this phase"
-            aria-label="Disabled AI Assistant message input"
-            className="min-h-[50px] flex-1 rounded-xl border border-[#CBD8E3] dark:border-[#24445E] bg-[#EEF3F7] dark:bg-[#06131F] px-4 text-sm text-[#6B8499] dark:text-[#63849F] cursor-not-allowed"
-          />
-          <button
-            type="button"
-            disabled
-            className="min-h-[50px] rounded-xl bg-[#CBD8E3] dark:bg-[#1A3449] px-6 text-sm font-bold text-[#526A7E] dark:text-[#7E9AB3] cursor-not-allowed whitespace-nowrap"
-          >
-            Not connected
-          </button>
-        </div>
-      </div>
-
-      {/* Static Seamanship Reference Accordion */}
-      <section className="mt-10">
-        <h2 className="font-display text-xl font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
-          Static seamanship reference notes
-        </h2>
-        <p className="mt-1 text-sm text-[#526A7E] dark:text-[#8CA8C0]">
-          General written reminders—not AI-generated replies or live forecasts.
-        </p>
-
-        <div className="mt-4 divide-y divide-[#E3EAF0] dark:divide-[#162F44] rounded-2xl border border-[#D8E2EA] dark:border-[#1A3449] bg-white dark:bg-[#0B1E2E] overflow-hidden">
-          {STATIC_REFERENCE_TOPICS.map((topic) => {
-            const expanded = openTopicId === topic.id;
-            return (
-              <div key={topic.id}>
-                <button
-                  type="button"
-                  aria-expanded={expanded}
-                  onClick={() => setOpenTopicId(expanded ? '' : topic.id)}
-                  className="flex min-h-[60px] w-full items-center justify-between gap-4 px-6 py-4 text-left hover:bg-[#F4F8FB] dark:hover:bg-[#0F263A] transition-colors cursor-pointer"
-                >
-                  <span className="text-base font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
-                    {topic.question}
-                  </span>
-                  <ChevronDown
-                    className={`h-5 w-5 shrink-0 text-[#526A7E] dark:text-[#8CA8C0] transition-transform ${
-                      expanded ? 'rotate-180' : ''
-                    }`}
-                    aria-hidden="true"
-                  />
-                </button>
-                {expanded && (
-                  <div className="px-6 pb-5 text-sm sm:text-base leading-relaxed text-[#425B70] dark:text-[#A9C0D4]">
-                    {topic.answer}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </section>
     </div>
   );
 }

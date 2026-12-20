@@ -44,7 +44,7 @@ async function fetchJsonWithTimeout(url: string, signal?: AbortSignal): Promise<
   const controller = new AbortController();
   let timedOut = false;
 
-  const timer = window.setTimeout(() => {
+  const timer = globalThis.setTimeout(() => {
     timedOut = true;
     controller.abort();
   }, REQUEST_TIMEOUT_MS);
@@ -52,7 +52,7 @@ async function fetchJsonWithTimeout(url: string, signal?: AbortSignal): Promise<
   const forwardAbort = () => controller.abort();
   if (signal) {
     if (signal.aborted) {
-      window.clearTimeout(timer);
+      globalThis.clearTimeout(timer);
       throw new DOMException('Request cancelled.', 'AbortError');
     }
     signal.addEventListener('abort', forwardAbort, { once: true });
@@ -90,7 +90,7 @@ async function fetchJsonWithTimeout(url: string, signal?: AbortSignal): Promise<
     }
     throw new Error('Network error while fetching forecast data.');
   } finally {
-    window.clearTimeout(timer);
+    globalThis.clearTimeout(timer);
     if (signal) {
       signal.removeEventListener('abort', forwardAbort);
     }

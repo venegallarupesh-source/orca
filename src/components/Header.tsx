@@ -43,7 +43,7 @@ const DRAWER_ITEMS: Array<{
   { id: 'ocean', label: 'Ocean Intelligence', subtitle: 'SST, currents, SSH & audit', Icon: Waves },
   { id: 'pfz', label: 'Fishing Zones (PFZ)', subtitle: 'Official INCOIS portal access', Icon: Fish },
   { id: 'planning', label: 'Mission Planning', subtitle: 'Local trip notes active', Icon: Compass },
-  { id: 'assistant', label: 'AI Assistant', subtitle: 'Not connected · Static guide', Icon: MessageSquare },
+  { id: 'assistant', label: 'AI Assistant', subtitle: 'Multilingual marine briefing', Icon: MessageSquare },
   { id: 'safety', label: 'Safety Advisories', subtitle: 'Helplines & gear checklist', Icon: ShieldAlert },
 ];
 

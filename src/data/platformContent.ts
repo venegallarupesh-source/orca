@@ -65,8 +65,8 @@ export const PLATFORM_MODULES: ModuleCardDef[] = [
     title: 'AI Assistant',
     shortLabel: 'Assistant',
     summary:
-      'Planned plain-language maritime briefing interface for fishermen. Currently holds static seamanship reference topics only—no live AI queries.',
-    connectionStatus: 'AI assistant not connected',
+      'Conversational marine assistant in English, Telugu, Hindi, Tamil, Kannada, and Malayalam backed by real Open-Meteo weather, ocean model data, and official INCOIS portal links.',
+    connectionStatus: 'Connected · Server-side Gemini (non-commercial prototype)',
     ctaLabel: 'Open AI Assistant',
   },
   {

@@ -7,8 +7,8 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { OceanIntelligenceView } from './components/OceanIntelligenceView';
 import { OceanMapsView } from './components/OceanMapsView';
 import { PfzView } from './components/PfzView';
+import { AssistantView } from './components/AssistantView';
 import {
-  AssistantView,
   MarineWeatherView,
   MissionPlanningView,
   SafetyAdvisoriesView,
@@ -349,7 +349,13 @@ export default function App() {
           />
         )}
 
-        {currentView === 'assistant' && <AssistantView onNavigate={handleNavigate} />}
+        {currentView === 'assistant' && (
+          <AssistantView
+            onNavigate={handleNavigate}
+            activeLocation={activeLocation}
+            unitSystem={unitSystem}
+          />
+        )}
 
         {currentView === 'safety' && (
           <SafetyAdvisoriesView

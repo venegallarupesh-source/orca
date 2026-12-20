@@ -116,7 +116,7 @@ export function HomeView({ onNavigate, theme, onToggleTheme }: HomeViewProps) {
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8 lg:py-10">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-8 border-b border-[#E6EDF3] dark:border-[#162F44]">
             <p className="text-sm font-medium text-[#3A5166] dark:text-[#A9C0D4]">
-              Phase 5 · Non-commercial prototype · Weather, Leaflet map, Ocean Intelligence &amp; INCOIS PFZ access active
+              Phase 6 · Non-commercial prototype · Weather, Leaflet map, Ocean Intelligence, INCOIS PFZ access &amp; AI Assistant active
             </p>
             <ThemeToggle theme={theme} onToggle={onToggleTheme} />
           </div>

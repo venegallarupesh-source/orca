@@ -1,0 +1,854 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ChevronDown,
+  Database,
+  Loader2,
+  MapPin,
+  RotateCcw,
+  Send,
+  Square,
+  Trash2,
+} from 'lucide-react';
+import { STATIC_REFERENCE_TOPICS } from '../data/platformContent';
+import { formatCoordinates } from '../services/marineWeatherService';
+import type {
+  AssistantDetailLevel,
+  AssistantMessage,
+  AssistantResponsePayload,
+  AssistantStatusResponse,
+  AssistantToolTrace,
+} from '../types/assistant';
+import type { ActiveLocation, AppView, UnitSystem } from '../types/navigation';
+import { ConnectionNotice } from './ConnectionNotice';
+
+const HISTORY_STORAGE_KEY = 'orca-sagar-assistant-history';
+const VESSEL_STORAGE_KEY = 'orca-sagar-assistant-vessel';
+const DETAIL_STORAGE_KEY = 'orca-sagar-assistant-detail';
+const MAX_LOCAL_MESSAGES = 40;
+const MAX_MANUAL_RETRIES = 2;
+
+const STARTER_PROMPTS: Array<{ label: string; lang: string; prompt: string }> = [
+  {
+    label: 'Visakhapatnam weather',
+    lang: 'English',
+    prompt: 'What are the current wind, wave height, wave period, and sea temperature near Visakhapatnam?',
+  },
+  {
+    label: 'విశాఖపట్నం వాతావరణం',
+    lang: 'Telugu',
+    prompt: 'విశాఖపట్నం వద్ద ఈరోజు గాలి, అలలు మరియు సముద్ర ఉష్ణోగ్రత ఎలా ఉన్నాయి?',
+  },
+  {
+    label: 'Chlorophyll & PFZ status',
+    lang: 'English',
+    prompt: 'Do you have live chlorophyll-a values and Potential Fishing Zone coordinates for Kakinada?',
+  },
+  {
+    label: 'Ask before departure',
+    lang: 'English',
+    prompt: 'I want to plan a fishing trip tomorrow morning. What details should I confirm first?',
+  },
+];
+
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Safely renders light Markdown (bold, bullets, and http/https links) as React nodes.
+ * Never uses dangerouslySetInnerHTML.
+ */
+function renderInlineSegments(text: string): ReactNode[] {
+  const tokenRegex = /(\*\*[^*]+\*\*|https?:\/\/[^\s)<>]+)/g;
+  const parts = text.split(tokenRegex);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (/^https?:\/\//.test(part)) {
+      const cleaned = part.replace(/[.,;:]+$/, '');
+      const trailing = part.slice(cleaned.length);
+      if (isSafeHttpUrl(cleaned)) {
+        return (
+          <span key={idx}>
+            <a
+              href={cleaned}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-[#0A5E7A] dark:text-[#38BDF8] underline underline-offset-2 break-all"
+            >
+              {cleaned}
+            </a>
+            {trailing}
+          </span>
+        );
+      }
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function FormattedAssistantText({ text }: { text: string }) {
+  const lines = text.split(/\r?\n/);
+  const blocks: ReactNode[] = [];
+  let listItems: string[] = [];
+
+  const flushList = (keySuffix: number) => {
+    if (listItems.length === 0) return;
+    blocks.push(
+      <ul key={`ul-${keySuffix}`} className="list-disc pl-5 space-y-1.5">
+        {listItems.map((item, i) => (
+          <li key={i} className="leading-relaxed">
+            {renderInlineSegments(item)}
+          </li>
+        ))}
+      </ul>
+    );
+    listItems = [];
+  };
+
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList(idx);
+      return;
+    }
+
+    const bulletMatch = line.match(/^[-*•]\s+(.*)$/);
+    if (bulletMatch) {
+      listItems.push(bulletMatch[1]);
+      return;
+    }
+
+    flushList(idx);
+
+    const headingMatch = line.match(/^#{1,3}\s+(.*)$/);
+    if (headingMatch) {
+      blocks.push(
+        <p key={`h-${idx}`} className="font-display font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+          {renderInlineSegments(headingMatch[1])}
+        </p>
+      );
+      return;
+    }
+
+    blocks.push(
+      <p key={`p-${idx}`} className="leading-relaxed">
+        {renderInlineSegments(line)}
+      </p>
+    );
+  });
+
+  flushList(lines.length);
+
+  return <div className="space-y-2.5 text-sm sm:text-[15px]">{blocks}</div>;
+}
+
+function readStoredMessages(): AssistantMessage[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (m): m is AssistantMessage =>
+          Boolean(m) &&
+          typeof m === 'object' &&
+          (m.role === 'user' || m.role === 'assistant') &&
+          typeof m.text === 'string' &&
+          typeof m.id === 'string'
+      )
+      .slice(-MAX_LOCAL_MESSAGES);
+  } catch {
+    return [];
+  }
+}
+
+function ToolTraceList({ tools }: { tools: AssistantToolTrace[] }) {
+  const [open, setOpen] = useState(false);
+  if (tools.length === 0) return null;
+
+  return (
+    <div className="mt-3 pt-3 border-t border-[#E3EAF0] dark:border-[#1A3449]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="inline-flex min-h-[36px] items-center gap-2 text-xs font-semibold text-[#0A5E7A] dark:text-[#38BDF8] hover:underline cursor-pointer"
+      >
+        <Database className="h-3.5 w-3.5" aria-hidden="true" />
+        Checked {tools.length} data source{tools.length === 1 ? '' : 's'}
+        <ChevronDown
+          className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
+          aria-hidden="true"
+        />
+      </button>
+
+      {open && (
+        <ul className="mt-2 space-y-2">
+          {tools.map((trace, i) => (
+            <li
+              key={`${trace.tool}-${i}`}
+              className="rounded-xl border border-[#E3EAF0] dark:border-[#162F44] bg-[#F8FAFC] dark:bg-[#081927] px-3.5 py-2.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-[#0B1F33] dark:text-[#ECF3F8]">
+                  {trace.label}
+                </span>
+                <span
+                  className={`font-mono text-[11px] font-medium ${
+                    trace.status === 'ok'
+                      ? 'text-[#0E7490] dark:text-[#38BDF8]'
+                      : trace.status === 'unavailable'
+                        ? 'text-[#9A3412] dark:text-[#FDBA74]'
+                        : 'text-[#B91C1C] dark:text-[#FCA5A5]'
+                  }`}
+                >
+                  {trace.status === 'ok'
+                    ? 'CONNECTED'
+                    : trace.status === 'unavailable'
+                      ? 'UNAVAILABLE'
+                      : 'ERROR'}
+                </span>
+              </div>
+              <p className="mt-1 text-[#425B70] dark:text-[#96B0C6]">{trace.summary}</p>
+              {trace.timestamp && (
+                <p className="mt-1 font-mono text-[11px] text-[#526A7E] dark:text-[#7E9AB3] tabular-nums">
+                  Time: {trace.timestamp}
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+interface AssistantViewProps {
+  onNavigate: (view: AppView) => void;
+  activeLocation: ActiveLocation;
+  unitSystem: UnitSystem;
+}
+
+export function AssistantView({
+  onNavigate,
+  activeLocation,
+  unitSystem,
+}: AssistantViewProps) {
+  const [messages, setMessages] = useState<AssistantMessage[]>(readStoredMessages);
+  const [input, setInput] = useState('');
+  const [vesselContext, setVesselContext] = useState<string>(() => {
+    try {
+      return localStorage.getItem(VESSEL_STORAGE_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [detailLevel, setDetailLevel] = useState<AssistantDetailLevel>(() => {
+    try {
+      const saved = localStorage.getItem(DETAIL_STORAGE_KEY);
+      return saved === 'detailed' ? 'detailed' : 'simple';
+    } catch {
+      return 'simple';
+    }
+  });
+  const [status, setStatus] = useState<AssistantStatusResponse | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lastFailedMessage, setLastFailedMessage] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const [showCoverage, setShowCoverage] = useState(false);
+  const [openTopicId, setOpenTopicId] = useState<string>(STATIC_REFERENCE_TOPICS[0].id);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    fetch('/api/assistant/status', { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as AssistantStatusResponse;
+      })
+      .then((data) => {
+        if (active) {
+          setStatus(data);
+          setStatusError(null);
+        }
+      })
+      .catch((err) => {
+        if (!active || (err instanceof DOMException && err.name === 'AbortError')) return;
+        setStatusError('Could not check assistant server status. Ensure the backend server is running.');
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(messages.slice(-MAX_LOCAL_MESSAGES)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [messages]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(VESSEL_STORAGE_KEY, vesselContext);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [vesselContext]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DETAIL_STORAGE_KEY, detailLevel);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [detailLevel]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, loading]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const handleCancel = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setLoading(false);
+    setErrorMsg('Request cancelled. No response was added.');
+  };
+
+  const handleClearChat = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setLoading(false);
+    setMessages([]);
+    setErrorMsg(null);
+    setLastFailedMessage(null);
+    setRetryCount(0);
+    try {
+      localStorage.removeItem(HISTORY_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const sendMessage = async (rawText: string, isRetry = false) => {
+    const trimmed = rawText.trim();
+    if (!trimmed || loading) return;
+
+    if (isRetry && retryCount >= MAX_MANUAL_RETRIES) {
+      setErrorMsg(
+        'Retry limit reached (2 retries). Please wait a moment or adjust your question before sending again.'
+      );
+      return;
+    }
+
+    setErrorMsg(null);
+    setLoading(true);
+
+    if (isRetry) {
+      setRetryCount((c) => c + 1);
+    } else {
+      setRetryCount(0);
+      setInput('');
+      setMessages((prev) => [
+        ...prev.slice(-(MAX_LOCAL_MESSAGES - 1)),
+        {
+          id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'user',
+          text: trimmed,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+    }
+
+    const historyForRequest = messages
+      .filter((m) => !m.error)
+      .slice(-10)
+      .map((m) => ({ role: m.role, text: m.text }));
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const response = await fetch('/api/assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          message: trimmed,
+          history: isRetry ? historyForRequest.slice(0, -1) : historyForRequest,
+          detailLevel,
+          context: {
+            locationLabel: activeLocation.label,
+            locationKind: activeLocation.kind,
+            harbourId: activeLocation.kind === 'harbour' ? activeLocation.id : undefined,
+            latitude: activeLocation.latitude,
+            longitude: activeLocation.longitude,
+            unitSystem,
+            vesselContext: vesselContext.trim() || undefined,
+          },
+        }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as Partial<AssistantResponsePayload> & {
+        error?: string;
+        code?: string;
+      };
+
+      if (!response.ok) {
+        const messageText =
+          payload.error ||
+          (response.status === 429
+            ? 'Free-tier quota reached. Please wait a moment before trying again.'
+            : `Assistant request failed (HTTP ${response.status}).`);
+        throw new Error(messageText);
+      }
+
+      if (!payload.reply) {
+        throw new Error('Server returned an empty response. Please try again.');
+      }
+
+      setLastFailedMessage(null);
+      setRetryCount(0);
+      setMessages((prev) => [
+        ...prev.slice(-(MAX_LOCAL_MESSAGES - 1)),
+        {
+          id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'assistant',
+          text: payload.reply!,
+          createdAt: payload.timestamp || new Date().toISOString(),
+          detailLevel: payload.detailLevel || detailLevel,
+          toolsUsed: payload.toolsUsed ?? [],
+          sources: payload.sources ?? [],
+        },
+      ]);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unable to reach the assistant server right now. No simulated response was generated.';
+      setErrorMsg(message);
+      setLastFailedMessage(trimmed);
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      setLoading(false);
+    }
+  };
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    void sendMessage(input, false);
+  };
+
+  const formatMsgTime = (iso: string) => {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  };
+
+  return (
+    <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
+      <button
+        type="button"
+        onClick={() => onNavigate('dashboard')}
+        className="inline-flex min-h-[44px] items-center gap-2 text-sm font-semibold text-[#0A5E7A] dark:text-[#38BDF8] hover:underline cursor-pointer"
+      >
+        <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+        Back to Fishermen Dashboard
+      </button>
+
+      <div className="mt-4 pb-6 border-b border-[#D8E2EA] dark:border-[#162F44] flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+        <div>
+          <p className="text-sm font-semibold text-[#0A5E7A] dark:text-[#38BDF8]">
+            04 · AI Assistant
+          </p>
+          <h1 className="mt-1.5 font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#0B1F33] dark:text-[#ECF3F8]">
+            Marine briefing assistant
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm sm:text-base text-[#425B70] dark:text-[#96B0C6]">
+            Ask in English, తెలుగు (Telugu), हिन्दी, தமிழ், ಕನ್ನಡ, or മലയാളం. Replies pull real
+            connected marine data first and never invent forecasts or fishing coordinates.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleClearChat}
+          disabled={messages.length === 0 && !errorMsg}
+          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl border border-[#CBD8E3] dark:border-[#24445E] bg-white dark:bg-[#0B1E2E] px-4 text-sm font-semibold text-[#0B1F33] dark:text-[#ECF3F8] hover:bg-[#EDF3F7] dark:hover:bg-[#122C42] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+        >
+          <Trash2 className="h-4 w-4" aria-hidden="true" />
+          Clear chat
+        </button>
+      </div>
+
+      {/* Honest status notices */}
+      <div className="mt-6 space-y-4">
+        {status && !status.configured && (
+          <ConnectionNotice
+            title="AI server key not configured"
+            description="The assistant backend is running, but GEMINI_API_KEY is not configured in server secrets. Live replies are unavailable and no simulated answers will be generated."
+          />
+        )}
+        {statusError && (
+          <ConnectionNotice
+            title="Assistant backend unreachable"
+            description={statusError}
+          />
+        )}
+        <div className="rounded-2xl border border-[#D8E2EA] dark:border-[#1A3449] bg-white dark:bg-[#0B1E2E] p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs sm:text-sm text-[#425B70] dark:text-[#96B0C6]">
+              <strong className="text-[#0B1F33] dark:text-[#ECF3F8]">Non-commercial prototype</strong>
+              {' · '}Never issues definitive offshore safety clearance. Confirm IMD/INCOIS bulletins before sailing.
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowCoverage((v) => !v)}
+              aria-expanded={showCoverage}
+              className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-semibold text-[#0A5E7A] dark:text-[#38BDF8] hover:underline cursor-pointer"
+            >
+              Data sources &amp; limits
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform ${showCoverage ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+
+          {showCoverage && status && (
+            <div className="mt-4 pt-4 border-t border-[#E3EAF0] dark:border-[#162F44] grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div>
+                <p className="font-bold text-[#0E7490] dark:text-[#38BDF8]">Connected live feeds</p>
+                <ul className="mt-1.5 list-disc pl-4 space-y-1 text-[#425B70] dark:text-[#96B0C6]">
+                  {status.connectedFeeds.map((f) => (
+                    <li key={f}>{f}</li>
+                  ))}
+                </ul>
+              </div>
+              <div>
+                <p className="font-bold text-[#9A3412] dark:text-[#FDBA74]">
+                  Unavailable / not connected
+                </p>
+                <ul className="mt-1.5 list-disc pl-4 space-y-1 text-[#425B70] dark:text-[#96B0C6]">
+                  {status.unavailableFeeds.map((f) => (
+                    <li key={f}>{f}</li>
+                  ))}
+                </ul>
+              </div>
+              <p className="md:col-span-2 text-[#526A7E] dark:text-[#7E9AB3]">
+                Supported languages: {status.supportedLanguages.join(' · ')}. Conversation history
+                stays only in your browser&apos;s local storage and is not stored on the server.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Synced Context & Explanation Depth Controls */}
+      <div className="mt-6 rounded-2xl border border-[#D8E2EA] dark:border-[#1A3449] bg-white dark:bg-[#0B1E2E] p-4 sm:p-5 grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+        <div className="md:col-span-5">
+          <p className="flex items-center gap-1.5 text-xs font-semibold text-[#526A7E] dark:text-[#8CA8C0]">
+            <MapPin className="h-3.5 w-3.5 text-[#0A5E7A] dark:text-[#38BDF8]" aria-hidden="true" />
+            Synced location context
+          </p>
+          <p className="mt-1 text-sm font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+            {activeLocation.label}
+          </p>
+          <p className="font-mono text-xs text-[#526A7E] dark:text-[#8CA8C0] tabular-nums">
+            {formatCoordinates(activeLocation.latitude, activeLocation.longitude)} ·{' '}
+            {unitSystem === 'nautical' ? 'Nautical (kn)' : 'Metric (km/h)'}
+          </p>
+        </div>
+
+        <div className="md:col-span-4">
+          <label
+            htmlFor="assistant-vessel-context"
+            className="block text-xs font-semibold text-[#526A7E] dark:text-[#8CA8C0] mb-1.5"
+          >
+            Optional vessel context (local only)
+          </label>
+          <input
+            id="assistant-vessel-context"
+            type="text"
+            maxLength={160}
+            value={vesselContext}
+            onChange={(e) => setVesselContext(e.target.value)}
+            placeholder="e.g. 9 m FRP boat, daytime trip"
+            className="min-h-[44px] w-full rounded-xl border border-[#B8C9D7] dark:border-[#24445E] bg-[#F8FAFC] dark:bg-[#081927] px-3.5 text-sm text-[#0B1F33] dark:text-[#ECF3F8]"
+          />
+        </div>
+
+        <div className="md:col-span-3">
+          <p className="text-xs font-semibold text-[#526A7E] dark:text-[#8CA8C0] mb-1.5">
+            Explanation depth
+          </p>
+          <div
+            role="group"
+            aria-label="Explanation depth"
+            className="grid grid-cols-2 rounded-xl border border-[#CBD8E3] dark:border-[#1E3B52] bg-[#F4F7F9] dark:bg-[#06131F] p-1"
+          >
+            {(['simple', 'detailed'] as const).map((mode) => {
+              const active = detailLevel === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setDetailLevel(mode)}
+                  aria-pressed={active}
+                  className={`min-h-[36px] rounded-lg px-2 text-xs font-bold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#0A5E7A] text-white dark:bg-[#38BDF8] dark:text-[#04131E]'
+                      : 'text-[#3A5166] dark:text-[#A9C0D4]'
+                  }`}
+                >
+                  {mode === 'simple' ? 'Simple' : 'Detailed'}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Chat Workspace */}
+      <section
+        aria-label="Marine AI conversation"
+        className="mt-6 rounded-2xl border border-[#D8E2EA] dark:border-[#1A3449] bg-white dark:bg-[#0B1E2E] overflow-hidden flex flex-col"
+      >
+        <div className="p-4 sm:p-6 space-y-5 min-h-[300px] max-h-[560px] overflow-y-auto">
+          {messages.length === 0 ? (
+            <div className="space-y-5 py-4">
+              <div>
+                <h2 className="font-display text-lg font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+                  Start a marine briefing
+                </h2>
+                <p className="mt-1 text-sm text-[#425B70] dark:text-[#96B0C6]">
+                  Ask about wind, waves, sea temperature, currents, sea level, or INCOIS PFZ access
+                  in your preferred language. Follow-up questions keep context automatically.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {STARTER_PROMPTS.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void sendMessage(item.prompt, false)}
+                    className="min-h-[68px] rounded-xl border border-[#CBD8E3] dark:border-[#24445E] bg-[#F8FAFC] dark:bg-[#081927] hover:border-[#0A5E7A] dark:hover:border-[#38BDF8] p-4 text-left transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <span className="block text-xs font-mono text-[#0A5E7A] dark:text-[#38BDF8]">
+                      {item.lang}
+                    </span>
+                    <span className="mt-1 block text-sm font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+                      {item.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                <article
+                  className={`max-w-[92%] sm:max-w-[82%] rounded-2xl px-4 sm:px-5 py-3.5 sm:py-4 ${
+                    msg.role === 'user'
+                      ? 'bg-[#0A5E7A] text-white dark:bg-[#0C4A6E] dark:text-[#ECF3F8]'
+                      : 'border border-[#D8E2EA] dark:border-[#1E3B52] bg-[#F8FAFC] dark:bg-[#081927] text-[#1F3549] dark:text-[#D5E3EF]'
+                  }`}
+                >
+                  <div className="mb-1.5 flex items-center justify-between gap-4 text-[11px] font-mono opacity-80 tabular-nums">
+                    <span>
+                      {msg.role === 'user'
+                        ? 'You'
+                        : `ORCA – SAGAR Assistant · ${msg.detailLevel === 'detailed' ? 'Detailed' : 'Simple'}`}
+                    </span>
+                    <span>{formatMsgTime(msg.createdAt)}</span>
+                  </div>
+
+                  {msg.role === 'user' ? (
+                    <p className="text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap">
+                      {msg.text}
+                    </p>
+                  ) : (
+                    <>
+                      <FormattedAssistantText text={msg.text} />
+                      {msg.toolsUsed && msg.toolsUsed.length > 0 && (
+                        <ToolTraceList tools={msg.toolsUsed} />
+                      )}
+                      {msg.sources && msg.sources.length > 0 && (
+                        <p className="mt-2.5 text-[11px] text-[#526A7E] dark:text-[#7E9AB3]">
+                          Sources: {msg.sources.join(' · ')}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </article>
+              </div>
+            ))
+          )}
+
+          {loading && (
+            <div className="flex justify-start" role="status" aria-live="polite">
+              <div className="inline-flex items-center gap-3 rounded-2xl border border-[#D8E2EA] dark:border-[#1E3B52] bg-[#F8FAFC] dark:bg-[#081927] px-4 py-3 text-sm text-[#425B70] dark:text-[#A9C0D4]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#0A5E7A] dark:text-[#38BDF8]" aria-hidden="true" />
+                Checking available marine data and preparing reply…
+              </div>
+            </div>
+          )}
+
+          <div ref={chatEndRef} />
+        </div>
+
+        {/* Error banner with bounded retry */}
+        {errorMsg && (
+          <div
+            role="alert"
+            className="mx-4 sm:mx-6 mb-4 rounded-xl border border-[#F3B8B8] dark:border-[#6B2626] bg-[#FEF2F2] dark:bg-[#2A1014] px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5 text-sm text-[#991B1B] dark:text-[#FCA5A5]">
+              <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
+              <span>{errorMsg}</span>
+            </div>
+            {lastFailedMessage && retryCount < MAX_MANUAL_RETRIES && (
+              <button
+                type="button"
+                onClick={() => void sendMessage(lastFailedMessage, true)}
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#DC2626]/40 bg-white dark:bg-[#0B1E2E] px-3.5 text-xs font-bold text-[#991B1B] dark:text-[#FCA5A5] cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Retry ({retryCount}/{MAX_MANUAL_RETRIES})
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Composer */}
+        <form
+          onSubmit={handleSubmit}
+          className="border-t border-[#E3EAF0] dark:border-[#162F44] bg-[#F8FAFC] dark:bg-[#081927] p-4 sm:p-5"
+        >
+          <div className="flex flex-col sm:flex-row gap-3">
+            <label htmlFor="assistant-message-input" className="sr-only">
+              Ask a marine weather or fishing zone question
+            </label>
+            <textarea
+              id="assistant-message-input"
+              rows={2}
+              maxLength={2000}
+              value={input}
+              disabled={loading}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void sendMessage(input, false);
+                }
+              }}
+              placeholder="Ask in English, తెలుగు, हिन्दी, தமிழ், ಕನ್ನಡ, or മലയാളం…"
+              className="flex-1 rounded-xl border border-[#B8C9D7] dark:border-[#24445E] bg-white dark:bg-[#0B1E2E] px-4 py-3 text-sm sm:text-base text-[#0B1F33] dark:text-[#ECF3F8] placeholder:text-[#6B8499] dark:placeholder:text-[#63849F] resize-none disabled:opacity-60"
+            />
+            <div className="flex sm:flex-col gap-2 shrink-0">
+              {loading ? (
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  className="inline-flex min-h-[50px] flex-1 sm:w-[120px] items-center justify-center gap-2 rounded-xl border border-[#DC2626] bg-[#FEF2F2] dark:bg-[#2A1014] px-5 text-sm font-bold text-[#B91C1C] dark:text-[#FCA5A5] cursor-pointer"
+                >
+                  <Square className="h-4 w-4 fill-current" aria-hidden="true" />
+                  Cancel
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!input.trim()}
+                  className="inline-flex min-h-[50px] flex-1 sm:w-[120px] items-center justify-center gap-2 rounded-xl bg-[#0A5E7A] hover:bg-[#084B62] dark:bg-[#38BDF8] dark:hover:bg-[#7DD3FC] px-5 text-sm font-bold text-white dark:text-[#04131E] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  <Send className="h-4 w-4" aria-hidden="true" />
+                  Send
+                </button>
+              )}
+            </div>
+          </div>
+          <p className="mt-2 text-xs text-[#526A7E] dark:text-[#7E9AB3]">
+            Avoid sharing personal phone numbers or private documents. Press Enter to send, Shift+Enter for a new line.
+          </p>
+        </form>
+      </section>
+
+      {/* Static Seamanship Reference Accordion (preserved) */}
+      <section className="mt-10">
+        <h2 className="font-display text-xl font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+          Static seamanship reference notes
+        </h2>
+        <p className="mt-1 text-sm text-[#526A7E] dark:text-[#8CA8C0]">
+          General written reminders—independent of live AI replies.
+        </p>
+
+        <div className="mt-4 divide-y divide-[#E3EAF0] dark:divide-[#162F44] rounded-2xl border border-[#D8E2EA] dark:border-[#1A3449] bg-white dark:bg-[#0B1E2E] overflow-hidden">
+          {STATIC_REFERENCE_TOPICS.map((topic) => {
+            const expanded = openTopicId === topic.id;
+            return (
+              <div key={topic.id}>
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => setOpenTopicId(expanded ? '' : topic.id)}
+                  className="flex min-h-[60px] w-full items-center justify-between gap-4 px-6 py-4 text-left hover:bg-[#F4F8FB] dark:hover:bg-[#0F263A] transition-colors cursor-pointer"
+                >
+                  <span className="text-base font-bold text-[#0B1F33] dark:text-[#ECF3F8]">
+                    {topic.question}
+                  </span>
+                  <ChevronDown
+                    className={`h-5 w-5 shrink-0 text-[#526A7E] dark:text-[#8CA8C0] transition-transform ${
+                      expanded ? 'rotate-180' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+                {expanded && (
+                  <div className="px-6 pb-5 text-sm sm:text-base leading-relaxed text-[#425B70] dark:text-[#A9C0D4]">
+                    {topic.answer}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+}

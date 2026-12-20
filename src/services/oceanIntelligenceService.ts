@@ -226,7 +226,7 @@ export async function fetchOceanIntelligence({
 
   const controller = new AbortController();
   let timedOut = false;
-  const timer = window.setTimeout(() => {
+  const timer = globalThis.setTimeout(() => {
     timedOut = true;
     controller.abort();
   }, REQUEST_TIMEOUT_MS);
@@ -234,7 +234,7 @@ export async function fetchOceanIntelligence({
   const forwardAbort = () => controller.abort();
   if (signal) {
     if (signal.aborted) {
-      window.clearTimeout(timer);
+      globalThis.clearTimeout(timer);
       throw new DOMException('Request cancelled.', 'AbortError');
     }
     signal.addEventListener('abort', forwardAbort, { once: true });
@@ -264,7 +264,7 @@ export async function fetchOceanIntelligence({
     }
     throw err;
   } finally {
-    window.clearTimeout(timer);
+    globalThis.clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', forwardAbort);
   }
 

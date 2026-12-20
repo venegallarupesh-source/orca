@@ -38,8 +38,9 @@ export function Footer({ onNavigate, theme, onToggleTheme }: FooterProps) {
             <p className="mt-4 max-w-md text-sm leading-relaxed text-[#425B70] dark:text-[#96B0C6]">
               Non-commercial prototype built for Indian coastal fishing communities across the
               Arabian Sea, Bay of Bengal, and Andaman Sea. Weather uses Open-Meteo and maps use
-              OpenStreetMap prototype tiles (not for navigation). Routing, safety alerts, and AI
-              remain unconnected.
+              OpenStreetMap prototype tiles (not for navigation). The AI Assistant queries connected
+              feeds server-side. Live routing, cyclone warnings, chlorophyll-a, and official PFZ API
+              feeds remain unavailable.
             </p>
             <div className="mt-6">
               <ThemeToggle theme={theme} onToggle={onToggleTheme} />
